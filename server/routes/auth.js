@@ -6,8 +6,10 @@ const User = require('../models/User');
 const nodemailer = require('nodemailer');
 const router = express.Router();
 const auth = require('../middleware/authMiddleware');
+const { OAuth2Client } = require('google-auth-library');
 
 
+const globalClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const sendEmail = async (options) => {
   // Cần biến môi trường EMAIL_HOST, EMAIL_PORT, EMAIL_USERNAME, EMAIL_PASSWORD
   const transporter = nodemailer.createTransport({
@@ -54,6 +56,88 @@ router.post('/register', async (req, res) => {
   } catch (error) {
       res.status(500).json({ message: 'Lỗi server', error: error.message });
   }
+});
+
+router.post('/google', async (req, res) => {
+    try {
+        const { token } = req.body; 
+
+        if (!token) {
+            return res.status(400).json({ message: 'Thiếu Token.' });
+        }
+
+        // 1. Tạo client mới
+        const requestClient = new OAuth2Client(); 
+
+        // 2. --- QUAN TRỌNG: NẠP TOKEN VÀO CLIENT ---
+        // Thay vì gửi header thủ công, ta nạp token vào client để nó tự xử lý
+        requestClient.setCredentials({ access_token: token });
+
+        // 3. Gọi Google API
+        // Lúc này không cần truyền header Authorization nữa, thư viện tự điền
+        const userInfoResponse = await requestClient.request({
+            url: 'https://www.googleapis.com/oauth2/v3/userinfo',
+            method: 'GET'
+        });
+
+        // 4. Lấy dữ liệu
+        const { email, name, picture, sub } = userInfoResponse.data;
+        console.log("Google Login Success:", email);
+
+        // =======================================================
+        // PHẦN DƯỚI GIỮ NGUYÊN NHƯ CŨ
+        // =======================================================
+        let user = await User.findOne({ email });
+
+        if (user) {
+            if (!user.avatar && picture) {
+                user.avatar = picture;
+                await user.save();
+            }
+        } else {
+            const randomPassword = crypto.randomBytes(16).toString('hex');
+            const hashedPassword = await bcrypt.hash(randomPassword, 12);
+
+            user = new User({
+                email,
+                name,
+                password: hashedPassword,
+                phone: '', 
+                avatar: picture,
+                googleId: sub,
+                authType: 'google',
+                preferences: { interests: [], travelStyle: 'cultural', budgetRange: { min: 0, max: 10000000 } }
+            });
+
+            await user.save();
+        }
+
+        const serverToken = jwt.sign(
+            { userId: user._id }, 
+            process.env.JWT_SECRET, 
+            { expiresIn: '7d' }
+        );
+
+        res.json({
+            message: 'Đăng nhập Google thành công',
+            token: serverToken,
+            user: {
+                id: user._id,
+                email: user.email,
+                name: user.name,
+                phone: user.phone,
+                avatar: user.avatar,
+                preferences: user.preferences
+            }
+        });
+
+    } catch (error) {
+        console.error('Lỗi xác thực Google:', error.response?.data || error.message);
+        res.status(401).json({ 
+            message: 'Không thể xác thực với Google.', 
+            detail: error.message 
+        });
+    }
 });
 
 // Đăng nhập
