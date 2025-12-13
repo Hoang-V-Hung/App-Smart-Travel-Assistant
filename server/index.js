@@ -19,6 +19,7 @@ if (process.env.MONGODB_URI) {
 }
 
 const app = express();
+app.set('trust proxy', 1);
 const PORT = process.env.PORT || 5001;
 
 // Middleware
