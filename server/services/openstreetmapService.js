@@ -81,40 +81,56 @@ const normalizePlace = (place, type = 'hotels', photoUrl = null) => {
 
 /**
  * Autocomplete - Tìm kiếm địa điểm bằng text
+ * SỬ DỤNG PHOTON API (Thay thế Nominatim để không bị chặn trên Render)
  */
 const autocomplete = async (query) => {
   if (!query || query.length < 2) return [];
 
-  const url = `${NOMINATIM_BASE_URL}/search`;
+  // API của Photon (Nhanh, miễn phí, không chặn Render)
+  const url = `https://photon.komoot.io/api/`;
   
   const params = {
     q: query,
-    format: 'json',
-    addressdetails: 1,
     limit: 10,
-    'accept-language': 'vi',
+    lang: 'vi', // Ưu tiên kết quả tiếng Việt
   };
 
-  console.log('🔍 OSM Nominatim - Autocomplete:', { query });
+  console.log('🔍 Photon Autocomplete:', { query });
 
   try {
-    // SỬ DỤNG COMMON HEADERS
-    const response = await axios.get(url, { params, headers: COMMON_HEADERS });
-    const results = response.data || [];
+    // Photon không yêu cầu Header khắt khe
+    const response = await axios.get(url, { params });
     
-    return results.map(item => ({
-      description: item.display_name || item.name || 'Không rõ tên',
-      secondary_description: item.address ? 
-        `${item.address.city || item.address.town || ''}, ${item.address.country || ''}`.trim() : '',
-      place_id: item.place_id?.toString(),
-      locationId: `${item.lat},${item.lon}`,
-      resultType: item.type || item.class || 'place',
-      lat: Number(item.lat),
-      lng: Number(item.lon),
-    }));
+    const results = response.data.features || [];
+    
+    // Map dữ liệu từ Photon về định dạng App bạn đang dùng
+    return results.map(item => {
+      const props = item.properties;
+      const coords = item.geometry.coordinates; // Photon trả về [lng, lat]
+      
+      // Xử lý hiển thị địa chỉ phụ
+      const addressParts = [
+        props.street,
+        props.district, 
+        props.city, 
+        props.state, 
+        props.country
+      ].filter(Boolean); // Lọc bỏ các giá trị null/undefined
+
+      return {
+        description: props.name || addressParts[0] || 'Không rõ tên',
+        secondary_description: addressParts.join(', '),
+        place_id: props.osm_id?.toString(),
+        locationId: `${coords[1]},${coords[0]}`, // Format: lat,lng
+        resultType: props.osm_type || 'place',
+        lat: Number(coords[1]), // Latitude (Vĩ độ)
+        lng: Number(coords[0]), // Longitude (Kinh độ)
+      };
+    });
+
   } catch (error) {
-    console.error('❌ OSM Nominatim Autocomplete Error:', error.message);
-    // Trả về mảng rỗng thay vì throw lỗi để app không bị crash khi user gõ
+    console.error('❌ Photon Autocomplete Error:', error.message);
+    // Vẫn trả về mảng rỗng để app không crash
     return []; 
   }
 };
