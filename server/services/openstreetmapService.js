@@ -336,46 +336,89 @@ const searchByText = async (query, type = 'hotels') => {
 };
 
 /**
- * Lấy chi tiết địa điểm
- * Lưu ý: Nominatim API yêu cầu ID phải có tiền tố (R = Relation, W = Way, N = Node)
- * Ví dụ: R12345, W67890. Nếu chỉ có số, Nominatim có thể báo lỗi.
+ * Lấy chi tiết địa điểm bằng OVERPASS API
+ * (Thay thế Nominatim để tránh bị chặn IP trên Render)
  */
 const getPlaceDetails = async (placeId) => {
-  const url = 'https://nominatim.openstreetmap.org/lookup';
-  
-  const params = {
-    osm_ids: placeId, // ID phải kèm tiền tố nếu dùng Lookup (VD: W123456)
-    format: 'json',
-    addressdetails: 1,
-    'accept-language': 'vi',
-  };
+  console.log(`🔍 Overpass Lookup details for: ${placeId}`);
 
-  // --- BẮT BUỘC PHẢI CÓ HEADERS CHO NOMINATIM ---
-  // Không được xóa đoạn này (khác với Photon)
-  const headers = {
-    'User-Agent': 'SmartTravelAssistant/1.0 (hunghoang.16102005@gmail.com)',
-    'Referer': 'https://app-smart-travel-assistant.onrender.com',
-  };
-  // ----------------------------------------------
+  // 1. Phân tích ID (VD: N12345 -> type: node, id: 12345)
+  let osmType = '';
+  let osmId = placeId;
+
+  // Nếu ID có tiền tố (N, W, R)
+  if (/^[NWR]\d+$/.test(placeId)) {
+    const prefix = placeId.charAt(0);
+    osmId = placeId.substring(1);
+    if (prefix === 'N') osmType = 'node';
+    else if (prefix === 'W') osmType = 'way';
+    else if (prefix === 'R') osmType = 'relation';
+  }
+
+  // 2. Tạo câu query Overpass QL
+  // Nếu biết loại (Node/Way/Relation) thì query chính xác, nếu không thì query cả 3
+  let query = `[out:json][timeout:10];`;
+  
+  if (osmType) {
+    query += `${osmType}(${osmId});`;
+  } else {
+    // Nếu chỉ có số, thử tìm cả 3 loại
+    query += `(node(${osmId});way(${osmId});relation(${osmId}););`;
+  }
+  
+  query += `out center meta;`;
 
   try {
-    const response = await axios.get(url, { params, headers });
-    const results = response.data || [];
+    // Gọi Overpass API (Không cần Header User-Agent khắt khe như Nominatim)
+    const response = await axios.post(OVERPASS_BASE_URL, query, {
+        headers: { 'Content-Type': 'text/plain' }
+    });
+
+    const elements = response.data.elements || [];
     
-    if (results.length === 0) {
-      // Trả về null hoặc object rỗng thay vì throw Error để tránh sập server
-      console.log(`⚠️ Không tìm thấy chi tiết cho ID: ${placeId}`);
+    if (elements.length === 0) {
+      console.log(`⚠️ Không tìm thấy địa điểm với ID: ${placeId}`);
       return null;
     }
 
-    return normalizePlace(results[0]);
+    const element = elements[0];
+
+    // 3. Chuẩn hóa dữ liệu từ Overpass về định dạng App
+    // (Map tags thủ công vì Overpass không trả về address object đẹp như Nominatim)
+    const addressFromTags = {
+        house_number: element.tags?.['addr:housenumber'],
+        road: element.tags?.['addr:street'],
+        suburb: element.tags?.['addr:suburb'] || element.tags?.['addr:district'],
+        city: element.tags?.['addr:city'] || element.tags?.['addr:province'],
+        country: element.tags?.['addr:country']
+    };
+
+    const place = {
+        place_id: placeId,
+        lat: element.lat || element.center?.lat,
+        lon: element.lon || element.center?.lon,
+        name: element.tags?.name || element.tags?.['name:vi'] || 'Không rõ tên',
+        tags: element.tags,
+        address: addressFromTags,
+        display_name: element.tags?.name 
+    };
+
+    // Lấy ảnh (nếu có)
+    const normalized = normalizePlace(place);
+    
+    // Thử lấy ảnh bổ sung
+    try {
+        const photoUrl = await getPlaceImage(normalized);
+        normalized.photo = photoUrl;
+    } catch (e) { /* Ignore image error */ }
+
+    return normalized;
+
   } catch (error) {
-    console.error('❌ OSM Place Details Error:', error.message);
-    if (error.response) console.error('Data:', error.response.data);
-    throw new Error(`Lỗi chi tiết địa điểm: ${error.message}`);
+    console.error('❌ Overpass Details Error:', error.message);
+    throw new Error(`Lỗi lấy chi tiết địa điểm: ${error.message}`);
   }
 };
-
 
 module.exports = {
   autocomplete,
