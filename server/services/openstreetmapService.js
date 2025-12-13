@@ -81,56 +81,58 @@ const normalizePlace = (place, type = 'hotels', photoUrl = null) => {
 
 /**
  * Autocomplete - Tìm kiếm địa điểm bằng text
- * SỬ DỤNG PHOTON API (Thay thế Nominatim để không bị chặn trên Render)
+ * SỬ DỤNG PHOTON API
  */
 const autocomplete = async (query) => {
   if (!query || query.length < 2) return [];
 
-  // API của Photon (Nhanh, miễn phí, không chặn Render)
-  const url = `https://photon.komoot.io/api/`;
+  // Lưu ý: URL không có dấu gạch chéo cuối cùng
+  const url = `https://photon.komoot.io/api`;
   
   const params = {
     q: query,
     limit: 10,
-    lang: 'vi', // Ưu tiên kết quả tiếng Việt
+    lang: 'vi',
   };
 
   console.log('🔍 Photon Autocomplete:', { query });
 
   try {
-    // Photon không yêu cầu Header khắt khe
+    // --- SỬA QUAN TRỌNG TẠI ĐÂY ---
+    // 1. Chỉ truyền 'params', KHÔNG truyền 'headers'
+    // 2. Photon API sẽ lỗi 400 nếu nhận header User-Agent/Referer lạ
     const response = await axios.get(url, { params });
+    // ------------------------------
     
     const results = response.data.features || [];
     
-    // Map dữ liệu từ Photon về định dạng App bạn đang dùng
     return results.map(item => {
       const props = item.properties;
-      const coords = item.geometry.coordinates; // Photon trả về [lng, lat]
+      const coords = item.geometry.coordinates; 
       
-      // Xử lý hiển thị địa chỉ phụ
       const addressParts = [
         props.street,
         props.district, 
         props.city, 
         props.state, 
         props.country
-      ].filter(Boolean); // Lọc bỏ các giá trị null/undefined
+      ].filter(Boolean);
 
       return {
         description: props.name || addressParts[0] || 'Không rõ tên',
         secondary_description: addressParts.join(', '),
         place_id: props.osm_id?.toString(),
-        locationId: `${coords[1]},${coords[0]}`, // Format: lat,lng
+        locationId: `${coords[1]},${coords[0]}`,
         resultType: props.osm_type || 'place',
-        lat: Number(coords[1]), // Latitude (Vĩ độ)
-        lng: Number(coords[0]), // Longitude (Kinh độ)
+        lat: Number(coords[1]),
+        lng: Number(coords[0]),
       };
     });
 
   } catch (error) {
     console.error('❌ Photon Autocomplete Error:', error.message);
-    // Vẫn trả về mảng rỗng để app không crash
+    // Nếu vẫn lỗi, in ra data lỗi để debug
+    if (error.response) console.error('Photon Response:', error.response.data);
     return []; 
   }
 };
