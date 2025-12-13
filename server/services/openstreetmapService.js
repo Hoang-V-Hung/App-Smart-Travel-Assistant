@@ -1,11 +1,22 @@
 // fileName: openstreetmapService.js
-// Service tích hợp OpenStreetMap API - HOÀN TOÀN MIỄN PHÍ, KHÔNG CẦN API KEY
+// Service tích hợp OpenStreetMap API - Đã tối ưu cho Render (tránh lỗi 403/500)
 const axios = require('axios');
 const { getPlaceImage } = require('./placeImageService');
 
 // Base URLs
 const NOMINATIM_BASE_URL = 'https://nominatim.openstreetmap.org';
 const OVERPASS_BASE_URL = 'https://overpass-api.de/api/interpreter';
+
+// --- QUAN TRỌNG: CẤU HÌNH HEADERS CHUẨN ĐỂ KHÔNG BỊ CHẶN ---
+// Thay đổi link bên dưới thành link deploy thực tế của bạn
+const APP_REFERER = 'https://app-smart-travel-assistant.onrender.com'; 
+const APP_USER_AGENT = 'SmartTravelAssistant/1.0 (hunghoang.16102005@gmail.com)';
+
+const COMMON_HEADERS = {
+  'User-Agent': APP_USER_AGENT,
+  'Referer': APP_REFERER, // <--- Cực kỳ quan trọng khi chạy trên Render
+  'Accept-Language': 'vi',
+};
 
 // Map type từ frontend sang OSM tags
 const typeMapping = {
@@ -24,12 +35,10 @@ const typeMapping = {
   }
 };
 
-// Normalize OSM result về format giống Travel Advisor
-// Lưu ý: photo sẽ được lấy sau bằng getPlaceImage (async)
+// Normalize OSM result
 const normalizePlace = (place, type = 'hotels', photoUrl = null) => {
   if (!place) return null;
   
-  // Lấy tọa độ
   let lat = null;
   let lng = null;
   
@@ -37,7 +46,6 @@ const normalizePlace = (place, type = 'hotels', photoUrl = null) => {
     lat = Number(place.lat);
     lng = Number(place.lon);
   } else if (place.geometry && place.geometry.coordinates) {
-    // Overpass API format: [lng, lat]
     lng = Number(place.geometry.coordinates[0]);
     lat = Number(place.geometry.coordinates[1]);
   } else if (place.center) {
@@ -45,7 +53,6 @@ const normalizePlace = (place, type = 'hotels', photoUrl = null) => {
     lng = Number(place.center.lon);
   }
 
-  // Lấy địa chỉ
   const address = place.address || {};
   const addressParts = [];
   if (address.road) addressParts.push(address.road);
@@ -61,12 +68,12 @@ const normalizePlace = (place, type = 'hotels', photoUrl = null) => {
   return {
     place_id: place.place_id || place.id || `${lat}_${lng}`,
     name: name,
-    rating: null, // OSM không có rating
+    rating: null,
     user_ratings_total: 0,
     vicinity: vicinity,
     lat: lat,
     lng: lng,
-    photo: photoUrl, // Ảnh sẽ được lấy từ placeImageService
+    photo: photoUrl,
     types: place.tags ? Object.keys(place.tags).filter(k => k.startsWith('amenity') || k.startsWith('tourism') || k.startsWith('leisure')) : [],
     tags: place.tags || {},
   };
@@ -74,8 +81,6 @@ const normalizePlace = (place, type = 'hotels', photoUrl = null) => {
 
 /**
  * Autocomplete - Tìm kiếm địa điểm bằng text
- * @param {string} query - Từ khóa tìm kiếm
- * @returns {Promise<Array>} Danh sách gợi ý
  */
 const autocomplete = async (query) => {
   if (!query || query.length < 2) return [];
@@ -87,20 +92,14 @@ const autocomplete = async (query) => {
     format: 'json',
     addressdetails: 1,
     limit: 10,
-    // countrycodes: 'vn', // Giới hạn tìm kiếm trong Việt Nam (có thể bỏ nếu muốn toàn cầu)
     'accept-language': 'vi',
-  };
-
-  // Thêm User-Agent header (yêu cầu của Nominatim)
-  const headers = {
-    'User-Agent': 'SmartTravelAssistant/1.0 (hunghoang.16102005@gmail.com)', // Thay đổi email của bạn
   };
 
   console.log('🔍 OSM Nominatim - Autocomplete:', { query });
 
   try {
-    const response = await axios.get(url, { params, headers });
-    
+    // SỬ DỤNG COMMON HEADERS
+    const response = await axios.get(url, { params, headers: COMMON_HEADERS });
     const results = response.data || [];
     
     return results.map(item => ({
@@ -108,36 +107,30 @@ const autocomplete = async (query) => {
       secondary_description: item.address ? 
         `${item.address.city || item.address.town || ''}, ${item.address.country || ''}`.trim() : '',
       place_id: item.place_id?.toString(),
-      locationId: `${item.lat},${item.lon}`, // Dùng tọa độ làm locationId
+      locationId: `${item.lat},${item.lon}`,
       resultType: item.type || item.class || 'place',
       lat: Number(item.lat),
       lng: Number(item.lon),
     }));
   } catch (error) {
     console.error('❌ OSM Nominatim Autocomplete Error:', error.message);
-    throw new Error(`Lỗi khi tìm kiếm địa điểm: ${error.message}`);
+    // Trả về mảng rỗng thay vì throw lỗi để app không bị crash khi user gõ
+    return []; 
   }
 };
 
 /**
- * Tìm kiếm địa điểm xung quanh bằng Overpass API (tốt hơn cho nearby search)
- * @param {number} lat - Vĩ độ
- * @param {number} lng - Kinh độ
- * @param {string} type - Loại địa điểm: 'hotels', 'restaurants', 'attractions'
- * @param {number} radius - Bán kính tìm kiếm (mét), mặc định 2000m
- * @returns {Promise<Array>} Danh sách địa điểm
+ * Tìm kiếm địa điểm xung quanh bằng Overpass API
  */
 const searchNearby = async (lat, lng, type = 'hotels', radius = 2000, limit = 20) => {
-  console.log('🔍 OSM Overpass - Searching nearby:', { lat, lng, type, radius, limit });
+  console.log('🔍 OSM Overpass - Searching nearby:', { lat, lng, type, radius });
 
   const tags = typeMapping[type] || typeMapping.hotels;
   
-  // Xây dựng Overpass QL query
   let query = `[out:json][timeout:25];
 (
 `;
-
-  // Thêm các tag cho hotels
+  // ... (Logic tạo query giữ nguyên như cũ của bạn) ...
   if (type === 'hotels') {
     tags.amenity?.forEach(amenity => {
       query += `  node["amenity"="${amenity}"](around:${radius},${lat},${lng});\n`;
@@ -149,7 +142,6 @@ const searchNearby = async (lat, lng, type = 'hotels', radius = 2000, limit = 20
     });
   }
   
-  // Thêm các tag cho restaurants
   if (type === 'restaurants') {
     tags.amenity?.forEach(amenity => {
       query += `  node["amenity"="${amenity}"](around:${radius},${lat},${lng});\n`;
@@ -157,7 +149,6 @@ const searchNearby = async (lat, lng, type = 'hotels', radius = 2000, limit = 20
     });
   }
   
-  // Thêm các tag cho attractions
   if (type === 'attractions') {
     tags.tourism?.forEach(tourism => {
       query += `  node["tourism"="${tourism}"](around:${radius},${lat},${lng});\n`;
@@ -181,17 +172,14 @@ out center meta ${limit};
     const response = await axios.post(OVERPASS_BASE_URL, query, {
       headers: {
         'Content-Type': 'text/plain',
-        'User-Agent': 'SmartTravelAssistant/1.0',
+        ...COMMON_HEADERS, // Thêm headers vào đây
       },
     });
 
     const elements = response.data.elements || [];
     console.log(`✅ Found ${elements.length} places from Overpass`);
 
-    // Convert elements thành places và normalize
-    // Convert elements thành places và normalize
     const placesPromises = elements.map(async (element) => {
-      // FIX: Trích xuất địa chỉ từ tags của Overpass
       const addressFromTags = {
         house_number: element.tags?.['addr:housenumber'],
         road: element.tags?.['addr:street'],
@@ -208,44 +196,39 @@ out center meta ${limit};
         name: element.tags?.name,
         tags: element.tags,
         type: element.type,
-        address: addressFromTags, // Đã map dữ liệu vào đây thay vì để rỗng
-        display_name: element.tags?.name // Fallback tên nếu cần
+        address: addressFromTags,
+        display_name: element.tags?.name 
       };
       
-      // Lấy ảnh cho địa điểm
       const normalizedPlace = normalizePlace(place, type);
       if (normalizedPlace) {
         try {
           const photoUrl = await getPlaceImage(normalizedPlace, type);
           normalizedPlace.photo = photoUrl;
         } catch (error) {
-          console.warn(`⚠️ Error fetching image for ${normalizedPlace.name}:`, error.message);
+          console.warn(`⚠️ Error fetching image:`, error.message);
         }
       }
-      
       return normalizedPlace;
     });
     
     const places = (await Promise.all(placesPromises)).filter(Boolean);
 
-    // Nếu Overpass không có đủ kết quả, thử dùng Nominatim
     if (places.length < 5) {
-      console.log('⚠️ Overpass returned few results, trying Nominatim...');
+      console.log('⚠️ Overpass few results, trying Nominatim...');
       const nominatimResults = await searchNearbyNominatim(lat, lng, type, radius);
-      // Merge và deduplicate
+      // Merge
       const merged = [...places];
       nominatimResults.forEach(np => {
         if (!merged.find(p => p.place_id === np.place_id)) {
           merged.push(np);
         }
       });
-      return merged.slice(0, 20); // Giới hạn 20 kết quả
+      return merged.slice(0, 20);
     }
-
     return places.slice(0, 20);
   } catch (error) {
     console.error('❌ OSM Overpass Error:', error.message);
-    // Fallback về Nominatim nếu Overpass lỗi
     console.log('⚠️ Falling back to Nominatim...');
     return await searchNearbyNominatim(lat, lng, type, radius);
   }
@@ -262,7 +245,6 @@ const searchNearbyNominatim = async (lat, lng, type = 'hotels', radius = 2000) =
   };
 
   const searchTerm = searchTerms[type] || 'hotel';
-  
   const url = `${NOMINATIM_BASE_URL}/search`;
   
   const params = {
@@ -270,20 +252,16 @@ const searchNearbyNominatim = async (lat, lng, type = 'hotels', radius = 2000) =
     format: 'json',
     addressdetails: 1,
     limit: 20,
-    viewbox: `${lng - 0.01},${lat + 0.01},${lng + 0.01},${lat - 0.01}`, // Approximate bounding box
+    viewbox: `${lng - 0.01},${lat + 0.01},${lng + 0.01},${lat - 0.01}`,
     bounded: 1,
     'accept-language': 'vi',
   };
 
-  const headers = {
-    'User-Agent': 'SmartTravelAssistant/1.0',
-  };
-
   try {
-    const response = await axios.get(url, { params, headers });
+    // SỬ DỤNG COMMON HEADERS (Có Referer & Email)
+    const response = await axios.get(url, { params, headers: COMMON_HEADERS });
     const results = response.data || [];
     
-    // Filter by distance
     const filtered = results
       .map(item => {
         const itemLat = Number(item.lat);
@@ -291,12 +269,11 @@ const searchNearbyNominatim = async (lat, lng, type = 'hotels', radius = 2000) =
         const distance = calculateDistance(lat, lng, itemLat, itemLng);
         return { ...item, distance };
       })
-      .filter(item => item.distance <= radius / 1000) // Convert to km
+      .filter(item => item.distance <= radius / 1000)
       .sort((a, b) => a.distance - b.distance);
 
     console.log(`✅ Found ${filtered.length} places from Nominatim`);
     
-    // Lấy ảnh cho mỗi địa điểm
     const placesPromises = filtered.map(async (item) => {
       const normalizedPlace = normalizePlace(item, type);
       if (normalizedPlace) {
@@ -304,7 +281,7 @@ const searchNearbyNominatim = async (lat, lng, type = 'hotels', radius = 2000) =
           const photoUrl = await getPlaceImage(normalizedPlace, type);
           normalizedPlace.photo = photoUrl;
         } catch (error) {
-          console.warn(`⚠️ Error fetching image for ${normalizedPlace.name}:`, error.message);
+          console.warn(`⚠️ Error fetching image:`, error.message);
         }
       }
       return normalizedPlace;
@@ -313,42 +290,36 @@ const searchNearbyNominatim = async (lat, lng, type = 'hotels', radius = 2000) =
     return (await Promise.all(placesPromises)).filter(Boolean);
   } catch (error) {
     console.error('❌ OSM Nominatim Search Error:', error.message);
-    throw new Error(`Lỗi khi tìm kiếm địa điểm: ${error.message}`);
+    // Trả về mảng rỗng để không làm crash luồng chính
+    return [];
   }
 };
 
-/**
- * Tính khoảng cách giữa 2 điểm (Haversine formula)
- */
+// ... (Hàm calculateDistance và searchByText giữ nguyên) ...
 const calculateDistance = (lat1, lon1, lat2, lon2) => {
-  const R = 6371; // Radius of the Earth in km
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = 
-    Math.sin(dLat/2) * Math.sin(dLat/2) +
-    Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
-    Math.sin(dLon/2) * Math.sin(dLon/2);
-  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
-  return R * c; // Distance in km
+    const R = 6371; 
+    const dLat = (lat2 - lat1) * Math.PI / 180;
+    const dLon = (lon2 - lon1) * Math.PI / 180;
+    const a = 
+      Math.sin(dLat/2) * Math.sin(dLat/2) +
+      Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) *
+      Math.sin(dLon/2) * Math.sin(dLon/2);
+    const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1-a));
+    return R * c; 
 };
 
-/**
- * Tìm kiếm địa điểm bằng text query
- */
 const searchByText = async (query, type = 'hotels') => {
   const searchTerms = {
     hotels: 'hotel',
     restaurants: 'restaurant',
     attractions: 'attraction'
   };
-
   const searchTerm = `${searchTerms[type]} ${query}`;
-  
   return await autocomplete(searchTerm);
 };
 
 /**
- * Lấy chi tiết địa điểm bằng place_id hoặc tọa độ
+ * Lấy chi tiết địa điểm
  */
 const getPlaceDetails = async (placeId) => {
   const url = `${NOMINATIM_BASE_URL}/lookup`;
@@ -360,12 +331,9 @@ const getPlaceDetails = async (placeId) => {
     'accept-language': 'vi',
   };
 
-  const headers = {
-    'User-Agent': 'SmartTravelAssistant/1.0',
-  };
-
   try {
-    const response = await axios.get(url, { params, headers });
+    // SỬ DỤNG COMMON HEADERS
+    const response = await axios.get(url, { params, headers: COMMON_HEADERS });
     const results = response.data || [];
     
     if (results.length === 0) {
@@ -386,4 +354,3 @@ module.exports = {
   getPlaceDetails,
   typeMapping,
 };
-
