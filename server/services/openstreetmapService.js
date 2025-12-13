@@ -337,32 +337,45 @@ const searchByText = async (query, type = 'hotels') => {
 
 /**
  * Lấy chi tiết địa điểm
+ * Lưu ý: Nominatim API yêu cầu ID phải có tiền tố (R = Relation, W = Way, N = Node)
+ * Ví dụ: R12345, W67890. Nếu chỉ có số, Nominatim có thể báo lỗi.
  */
 const getPlaceDetails = async (placeId) => {
-  const url = `${NOMINATIM_BASE_URL}/lookup`;
+  const url = 'https://nominatim.openstreetmap.org/lookup';
   
   const params = {
-    osm_ids: placeId,
+    osm_ids: placeId, // ID phải kèm tiền tố nếu dùng Lookup (VD: W123456)
     format: 'json',
     addressdetails: 1,
     'accept-language': 'vi',
   };
 
+  // --- BẮT BUỘC PHẢI CÓ HEADERS CHO NOMINATIM ---
+  // Không được xóa đoạn này (khác với Photon)
+  const headers = {
+    'User-Agent': 'SmartTravelAssistant/1.0 (hunghoang.16102005@gmail.com)',
+    'Referer': 'https://app-smart-travel-assistant.onrender.com',
+  };
+  // ----------------------------------------------
+
   try {
-    // SỬ DỤNG COMMON HEADERS
-    const response = await axios.get(url, { params, headers: COMMON_HEADERS });
+    const response = await axios.get(url, { params, headers });
     const results = response.data || [];
     
     if (results.length === 0) {
-      throw new Error('Không tìm thấy địa điểm');
+      // Trả về null hoặc object rỗng thay vì throw Error để tránh sập server
+      console.log(`⚠️ Không tìm thấy chi tiết cho ID: ${placeId}`);
+      return null;
     }
 
     return normalizePlace(results[0]);
   } catch (error) {
     console.error('❌ OSM Place Details Error:', error.message);
-    throw new Error(`Lỗi khi lấy chi tiết địa điểm: ${error.message}`);
+    if (error.response) console.error('Data:', error.response.data);
+    throw new Error(`Lỗi chi tiết địa điểm: ${error.message}`);
   }
 };
+
 
 module.exports = {
   autocomplete,
