@@ -92,7 +92,6 @@ const autocomplete = async (query) => {
   const params = {
     q: query,
     limit: 10,
-    lang: 'vi',
   };
 
   console.log('🔍 Photon Autocomplete:', { query });
