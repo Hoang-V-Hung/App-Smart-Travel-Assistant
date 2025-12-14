@@ -8,10 +8,10 @@ const router = express.Router();
 const auth = require('../middleware/authMiddleware');
 const { OAuth2Client } = require('google-auth-library');
 
+// Đảm bảo bạn đã có GOOGLE_CLIENT_ID trong file .env (Web Client ID)
+const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 
-const globalClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
 const sendEmail = async (options) => {
-  // Cần biến môi trường EMAIL_HOST, EMAIL_PORT, EMAIL_USERNAME, EMAIL_PASSWORD
   const transporter = nodemailer.createTransport({
       host: process.env.EMAIL_HOST,
       port: process.env.EMAIL_PORT,
@@ -42,7 +42,6 @@ router.post('/register', async (req, res) => {
       }
       const hashedPassword = await bcrypt.hash(password, 12);
       
-      // **KHÔNG** set resetPasswordToken ở đây
       const user = new User({ email, password: hashedPassword, name, phone }); 
       
       await user.save();
@@ -58,6 +57,7 @@ router.post('/register', async (req, res) => {
   }
 });
 
+// --- ROUTE GOOGLE ĐÃ ĐƯỢC SỬA ---
 router.post('/google', async (req, res) => {
     try {
         const { token } = req.body; 
@@ -66,35 +66,29 @@ router.post('/google', async (req, res) => {
             return res.status(400).json({ message: 'Thiếu Token.' });
         }
 
-        // 1. Tạo client mới
-        const requestClient = new OAuth2Client(); 
-
-        // 2. --- QUAN TRỌNG: NẠP TOKEN VÀO CLIENT ---
-        // Thay vì gửi header thủ công, ta nạp token vào client để nó tự xử lý
-        requestClient.setCredentials({ access_token: token });
-
-        // 3. Gọi Google API
-        // Lúc này không cần truyền header Authorization nữa, thư viện tự điền
-        const userInfoResponse = await requestClient.request({
-            url: 'https://www.googleapis.com/oauth2/v3/userinfo',
-            method: 'GET'
+        // 1. Thay đổi logic: Verify ID Token thay vì gọi API userinfo
+        const ticket = await client.verifyIdToken({
+            idToken: token,
+            audience: process.env.GOOGLE_CLIENT_ID, // Phải khớp với Web Client ID ở Frontend
         });
 
-        // 4. Lấy dữ liệu
-        const { email, name, picture, sub } = userInfoResponse.data;
-        console.log("Google Login Success:", email);
+        // 2. Lấy thông tin user từ payload của token
+        const payload = ticket.getPayload();
+        const { email, name, picture, sub } = payload;
+        
+        console.log("Google Login Success for:", email);
 
-        // =======================================================
-        // PHẦN DƯỚI GIỮ NGUYÊN NHƯ CŨ
-        // =======================================================
+        // 3. Xử lý lưu/cập nhật User (Logic cũ của bạn giữ nguyên)
         let user = await User.findOne({ email });
 
         if (user) {
+            // Nếu user đã có nhưng chưa có avatar, cập nhật avatar
             if (!user.avatar && picture) {
                 user.avatar = picture;
                 await user.save();
             }
         } else {
+            // Tạo user mới nếu chưa tồn tại
             const randomPassword = crypto.randomBytes(16).toString('hex');
             const hashedPassword = await bcrypt.hash(randomPassword, 12);
 
@@ -105,13 +99,14 @@ router.post('/google', async (req, res) => {
                 phone: '', 
                 avatar: picture,
                 googleId: sub,
-                authType: 'google',
+                authType: 'google', // Lưu ý: Schema User của bạn chưa có field này, nhưng không sao nếu MongoDB strict=false
                 preferences: { interests: [], travelStyle: 'cultural', budgetRange: { min: 0, max: 10000000 } }
             });
 
             await user.save();
         }
 
+        // 4. Tạo token của hệ thống mình
         const serverToken = jwt.sign(
             { userId: user._id }, 
             process.env.JWT_SECRET, 
@@ -132,7 +127,7 @@ router.post('/google', async (req, res) => {
         });
 
     } catch (error) {
-        console.error('Lỗi xác thực Google:', error.response?.data || error.message);
+        console.error('Lỗi xác thực Google:', error.message);
         res.status(401).json({ 
             message: 'Không thể xác thực với Google.', 
             detail: error.message 
@@ -140,7 +135,7 @@ router.post('/google', async (req, res) => {
     }
 });
 
-// Đăng nhập
+// Đăng nhập thường
 router.post('/login', async (req, res) => {
   try {
       const { email, password } = req.body;
@@ -164,7 +159,7 @@ router.post('/login', async (req, res) => {
   }
 });
 
-
+// Quên mật khẩu
 router.post('/forgot-password', async (req, res) => {
   let user;
   try {
@@ -175,40 +170,34 @@ router.post('/forgot-password', async (req, res) => {
           return res.json({ message: 'Nếu email tồn tại, một mã đặt lại mật khẩu sẽ được gửi đi.' });
       }
 
-      // 1. TẠO MÃ 6 CHỮ SỐ MỚI
       const resetCode = Math.floor(100000 + Math.random() * 900000).toString(); 
 
-      // 2. Mã hóa mã code và LƯU MỚI vào DB
       const hashedCode = crypto
           .createHash('sha256')
           .update(resetCode)
           .digest('hex');
           
       user.resetPasswordToken = hashedCode;
-      user.resetPasswordExpires = Date.now() + 600000; // Hết hạn trong 10 phút
+      user.resetPasswordExpires = Date.now() + 600000; 
 
       await user.save(); 
 
-      // 3. Gửi Email (Cần biến môi trường CLIENT_URL)
       const resetUrl = `${process.env.CLIENT_URL}/reset-password`; 
       
       const message = `
           <p>Chào ${user.name || 'bạn'},</p>
           <p>Bạn đã yêu cầu đặt lại mật khẩu cho tài khoản Travel Planner. Vui lòng sử dụng **MÃ XÁC NHẬN** dưới đây:</p>
-          
           <h1 style="color: #667eea; background: #f0f4ff; padding: 15px; text-align: center; border-radius: 8px;">${resetCode}</h1>
-          
-          <p>Mã này sẽ hết hạn sau 10 phút. Nếu bạn không yêu cầu điều này, hãy bỏ qua email này.</p>
-          <p>Sau khi có mã, bạn truy cập <a href="${resetUrl}" style="color: #667eea;">trang đặt lại mật khẩu</a> để nhập mã và mật khẩu mới.</p>
+          <p>Mã này sẽ hết hạn sau 10 phút.</p>
       `;
 
       await sendEmail({
           email: user.email,
-          subject: 'Mã đặt lại mật khẩu của bạn (Hết hạn trong 10 phút)',
+          subject: 'Mã đặt lại mật khẩu của bạn',
           html: message,
       }); 
 
-      console.log(`Reset Code for ${user.email} (nhập vào FE): ${resetCode}`);
+      console.log(`Reset Code for ${user.email}: ${resetCode}`);
 
       res.json({ message: 'Nếu email tồn tại, một mã đặt lại mật khẩu đã được gửi đi.' });
 
@@ -218,8 +207,8 @@ router.post('/forgot-password', async (req, res) => {
           user.resetPasswordExpires = undefined;
           await user.save();
       }
-      console.error('Lỗi khi xử lý quên mật khẩu:', error);
-      res.status(500).json({ message: 'Lỗi server khi xử lý quên mật khẩu hoặc gửi email thất bại.', error: error.message });
+      console.error('Lỗi quên mật khẩu:', error);
+      res.status(500).json({ message: 'Lỗi server.', error: error.message });
   }
 });
 
@@ -228,10 +217,8 @@ router.patch('/reset-password/:token', async (req, res) => {
       const { token } = req.params; 
       const { newPassword } = req.body;
 
-      // Mã hóa mã code nhận được từ FE để so sánh với mã đã hash trong DB
       const hashedCode = crypto.createHash('sha256').update(token).digest('hex');
 
-      // Tìm User dựa trên mã đã mã hóa và kiểm tra thời gian hết hạn
       const user = await User.findOne({
           resetPasswordToken: hashedCode,
           resetPasswordExpires: { $gt: Date.now() },
@@ -254,39 +241,35 @@ router.patch('/reset-password/:token', async (req, res) => {
       res.json({ message: 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.' });
 
   } catch (error) {
-      res.status(500).json({ message: 'Lỗi server khi đặt lại mật khẩu', error: error.message });
+      res.status(500).json({ message: 'Lỗi server', error: error.message });
   }
 });
 
 router.put('/profile', auth, async (req, res) => {
   try {
       const userId = req.userId;
-      const { name, phone, email, password } = req.body; // Chỉ lấy 4 trường này
+      const { name, phone, email, password } = req.body;
 
       const user = await User.findById(userId);
       if (!user) {
           return res.status(404).json({ message: 'Người dùng không tồn tại.' });
       }
 
-      // 1. Cập nhật Tên & SĐT
       if (name) user.name = name;
       if (phone) user.phone = phone;
 
-      // 2. Cập nhật Email (Cần kiểm tra trùng lặp)
       if (email && email !== user.email) {
           const existingUser = await User.findOne({ email });
           if (existingUser) {
-              return res.status(400).json({ message: 'Email này đã được sử dụng bởi tài khoản khác.' });
+              return res.status(400).json({ message: 'Email này đã được sử dụng.' });
           }
           user.email = email;
       }
 
-      // 3. Cập nhật Mật khẩu (Nếu có gửi lên)
       if (password && password.trim().length > 0) {
           if (password.length < 6) {
               return res.status(400).json({ message: 'Mật khẩu phải có ít nhất 6 ký tự.' });
           }
-          // Mã hóa mật khẩu mới
           user.password = await bcrypt.hash(password, 12);
       }
 
@@ -299,12 +282,10 @@ router.put('/profile', auth, async (req, res) => {
               email: user.email,
               name: user.name,
               phone: user.phone,
-              // Không trả về password
           }
       });
 
   } catch (error) {
-      console.error('Lỗi cập nhật profile:', error);
       res.status(500).json({ message: 'Lỗi server', error: error.message });
   }
 });
