@@ -3,7 +3,7 @@ const axios = require('axios');
 const Destination = require('../models/Destination');
 const { findLocationData, LOCATION_METADATA } = require('../constants/vietnamLocations');
 
-// --- TẠO DATA GIẢ (FALLBACK) ---
+// --- 1. HÀM PHỤ: TẠO DATA GIẢ (FALLBACK KHI API HẾT QUOTA) ---
 const createFallbackDestination = (locationKey) => {
   const meta = LOCATION_METADATA[locationKey];
   if (!meta) return null;
@@ -14,7 +14,7 @@ const createFallbackDestination = (locationKey) => {
   let mappedFamousSpots = [];
   if (meta.famousPlaces && Array.isArray(meta.famousPlaces)) {
     mappedFamousSpots = meta.famousPlaces.map(spot => {
-      // Nếu chỉ là string (data cũ), convert sang object và tạo ảnh giả
+      // Nếu data cũ là string, convert sang object
       if (typeof spot === 'string') {
         return {
           name: spot,
@@ -22,7 +22,6 @@ const createFallbackDestination = (locationKey) => {
           image: `https://placehold.co/600x400?text=${encodeURIComponent(spot)}`
         };
       }
-      // Nếu đã là object, kiểm tra xem có ảnh chưa, nếu chưa thì thêm ảnh giả
       return {
         ...spot,
         image: spot.image || `https://placehold.co/600x400?text=${encodeURIComponent(spot.name)}`
@@ -39,15 +38,10 @@ const createFallbackDestination = (locationKey) => {
       coordinates: [meta.lng || 105.8, meta.lat || 21.0]
     },
     category: 'city',
-
     specialties: meta.specialties || "Đặc sản đang cập nhật",
     bestTimeToVisit: [meta.bestTime || "Quanh năm"],
     description: meta.description,
-
-    // 🔥 LƯU DANH SÁCH CHI TIẾT CÓ ẢNH 🔥
     famousSpots: mappedFamousSpots,
-    // ------------------------
-
     recommendedDuration: 3,
     climate: 'tropical',
     images: [`https://images.unsplash.com/photo-1504214208698-ea1916a2195a?w=800&auto=format&fit=crop`],
@@ -58,7 +52,7 @@ const createFallbackDestination = (locationKey) => {
   };
 };
 
-// --- TRANSFORM DATA TỪ API ---
+// --- 2. HÀM PHỤ: TRANSFORM DATA TỪ API GEOAPIFY ---
 const transformGeoapifyFeature = (feature) => {
   const props = feature.properties;
   const locationName = props.city || props.state || props.name || '';
@@ -89,12 +83,10 @@ const transformGeoapifyFeature = (feature) => {
     city: props.city || props.state || `Thành phố ${metadata.key}`,
     location: { type: 'Point', coordinates: [props.lon, props.lat] },
     category: 'city',
-
     specialties: metadata.specialties || "Đặc sản đang cập nhật",
     bestTimeToVisit: [metadata.bestTime || "Quanh năm"],
     description: metadata.description,
     famousSpots: mappedFamousSpots,
-
     recommendedDuration: 3,
     climate: 'tropical',
     images: [`https://images.unsplash.com/photo-1504214208698-ea1916a2195a?w=800&auto=format&fit=crop`],
@@ -105,7 +97,30 @@ const transformGeoapifyFeature = (feature) => {
   };
 };
 
-// --- GỌI API ---
+// --- 3. HÀM PHỤ: CONVERT SPOT CON THÀNH DESTINATION ITEM ---
+// Mục đích: Để hiển thị "Hồ Gươm" giống hệt như một "Thành Phố" trên Frontend
+const convertSpotToDestination = (spot, parentCity) => {
+  return {
+    _id: spot._id, // Giữ nguyên ID của spot
+    name: spot.name,
+    city: parentCity.name, // Hiển thị tên thành phố trực thuộc
+    country: 'Việt Nam',
+    description: spot.description || parentCity.description,
+
+    // Xử lý ảnh: Frontend cần mảng images
+    images: spot.image ? [spot.image] : parentCity.images,
+
+    // Mượn location của cha (vì spot con thường không lưu tọa độ)
+    location: parentCity.location,
+
+    category: 'attraction', // Đánh dấu là địa điểm tham quan
+    rating: { average: 4.5, count: 50 }, // Rating giả lập
+    price: 0,
+    isActive: true
+  };
+};
+
+// --- 4. GỌI API ---
 const fetchGeoapify = async (textQuery) => {
   const apiKey = process.env.GEOAPIFY_API_KEY;
   const encodedText = encodeURIComponent(textQuery);
@@ -119,24 +134,24 @@ const fetchGeoapify = async (textQuery) => {
   }
 };
 
-// --- MAIN SERVICE ---
+// --- 5. SERVICE CHÍNH (LOGIC TÌM KIẾM & CACHE) ---
 const searchAndCacheDestinations = async ({ query, category, budget }) => {
-  // 1. LOGIC LẤY ĐỊA ĐIỂM NỔI BẬT (FEATURED) - KHÔNG CÓ QUERY
+
+  // A. LOGIC LẤY ĐỊA ĐIỂM NỔI BẬT (FEATURED) - KHÔNG CÓ QUERY
   if (!query) {
     const count = await Destination.countDocuments({ isActive: true });
-    const sample = await Destination.findOne({ isActive: true });
 
-    if (count >= 5 && sample && sample.famousSpots && sample.famousSpots.length > 0) {
-      // Lấy ngẫu nhiên 10 địa điểm từ DB
+    // Nếu DB đã có dữ liệu -> Lấy ngẫu nhiên từ DB (Nhanh, không tốn API)
+    if (count > 0) {
       const featuredCache = await Destination.aggregate([{ $sample: { size: 10 } }]);
       console.log('✅ Serving featured from DB cache.');
       return featuredCache;
     }
 
+    // Nếu DB rỗng -> Tạo data mới từ Geoapify hoặc Fallback
     console.log('🌟 Generating Featured List (Full Vietnam Locations)...');
     const allKeys = Object.keys(LOCATION_METADATA);
 
-    // Chạy song song để load nhanh hơn
     const promises = allKeys.map(async (key) => {
       const results = await fetchGeoapify(key);
       let dest = null;
@@ -165,43 +180,68 @@ const searchAndCacheDestinations = async ({ query, category, budget }) => {
     return destinations;
   }
 
-  // 2. LOGIC TÌM KIẾM (SEARCH) - KHI CÓ QUERY="Đà Nẵng"
+  // B. LOGIC TÌM KIẾM (SEARCH) - XỬ LÝ CHA/CON
   else {
     console.log(`🔎 Searching for: "${query}"`);
+    const regex = new RegExp(query, 'i'); // Tạo Regex case-insensitive
 
-    // BƯỚC 1: TÌM TRONG DB TRƯỚC (QUAN TRỌNG)
-    // Dùng Regex để tìm gần đúng, không phân biệt hoa thường
+    // --- BƯỚC 1: Tìm tất cả các Parent có liên quan trong DB ---
+    // Tìm Parent nếu: Tên Parent trùng, Tên City trùng, HOẶC có Spot con trùng tên
     let dbQuery = {
       $or: [
         { name: { $regex: query, $options: 'i' } },
         { city: { $regex: query, $options: 'i' } },
-        { description: { $regex: query, $options: 'i' } }
+        { description: { $regex: query, $options: 'i' } },
+        { "famousSpots.name": { $regex: query, $options: 'i' } }
       ],
       isActive: true
     };
 
-    const dbResults = await Destination.find(dbQuery).limit(20);
+    // Dùng .lean() để lấy Plain Javascript Object (dễ xử lý hơn Mongoose Document)
+    const parents = await Destination.find(dbQuery).limit(20).lean();
 
-    if (dbResults.length > 0) {
-      console.log(`✅ Found ${dbResults.length} items in DB for "${query}"`);
-      return dbResults;
+    let finalResults = [];
+
+    // --- BƯỚC 2: Xử lý Hậu kỳ (Post-processing) ---
+    if (parents.length > 0) {
+      parents.forEach(parent => {
+
+        // CASE 1: Nếu Tên Cha khớp (VD: search "Hà Nội") -> Lấy cả cục Cha
+        if (regex.test(parent.name) || regex.test(parent.city)) {
+          finalResults.push(parent);
+        }
+
+        // CASE 2: Nếu Tên Con khớp (VD: search "Hồ Gươm") -> Tách Con ra riêng
+        if (parent.famousSpots && parent.famousSpots.length > 0) {
+          parent.famousSpots.forEach(spot => {
+            if (regex.test(spot.name)) {
+              // Convert spot thành object đầy đủ để Frontend hiển thị được
+              const spotObject = convertSpotToDestination(spot, parent);
+
+              // Kiểm tra để tránh duplicate (nếu cần thiết), ở đây mình cho phép hiện cả 2
+              // VD: Search "Hồ" -> Ra cả "TP Hồ Chí Minh" và "Hồ Gươm"
+              finalResults.push(spotObject);
+            }
+          });
+        }
+      });
+
+      console.log(`✅ Returned ${finalResults.length} mixed results (Cities + Spots).`);
+      return finalResults;
     }
 
-    // BƯỚC 2: NẾU DB KHÔNG CÓ, GỌI API GEOAPIFY
+    // --- BƯỚC 3: Nếu DB không có -> Gọi API Geoapify (Fallback) ---
     console.log('🌐 Not found in DB, calling Geoapify API...');
-    const apiKey = process.env.GEOAPIFY_API_KEY;
 
-    // Thêm categories=administrative để ưu tiên tìm Tỉnh/Thành phố
+    const apiKey = process.env.GEOAPIFY_API_KEY;
     const url = `https://api.geoapify.com/v2/places?categories=administrative&text=${encodeURIComponent(query)}&filter=countrycode:vn&limit=5&apiKey=${apiKey}`;
 
     try {
       const res = await axios.get(url);
       const features = res.data.features || [];
-
-      // Dùng hàm transformGeoapifyFeature để lấy ảnh và metadata xịn
       const destinations = features.map(f => transformGeoapifyFeature(f)).filter(Boolean);
 
-      // Lưu kết quả mới tìm được vào DB để lần sau tìm cho nhanh
+      // Lưu kết quả mới tìm được vào DB
       if (destinations.length > 0) {
         const bulkOps = destinations.map(dest => ({
           updateOne: {
@@ -211,7 +251,6 @@ const searchAndCacheDestinations = async ({ query, category, budget }) => {
           }
         }));
         await Destination.bulkWrite(bulkOps);
-        console.log(`💾 Cached ${destinations.length} new search results to DB.`);
       }
 
       return destinations;
