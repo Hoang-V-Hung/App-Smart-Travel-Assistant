@@ -1,3 +1,4 @@
+// server/models/Destination.js
 const mongoose = require('mongoose');
 
 const destinationSchema = new mongoose.Schema({
@@ -6,6 +7,17 @@ const destinationSchema = new mongoose.Schema({
     required: true,
     trim: true
   },
+  // --- THÊM TRƯỜNG MỚI VÀO ĐÂY ---
+  specialties: {
+    type: String,
+    default: "Đang cập nhật"
+  },
+  famousSpots: [{
+    name: { type: String },
+    description: { type: String }, // Mô tả chi tiết cho từng điểm con
+    image: { type: String }        // Ảnh (nếu cần mở rộng sau này)
+  }],
+  // ------------------------------
   description: {
     type: String,
     required: true
@@ -38,14 +50,16 @@ const destinationSchema = new mongoose.Schema({
     min: { type: Number, required: true },
     max: { type: Number, required: true }
   },
+  // SỬA: Thêm default để không bị lỗi nếu thiếu
   recommendedDuration: {
     type: Number, // in days
-    required: true
+    default: 3
   },
   bestTimeToVisit: [String], // months
   climate: {
     type: String,
-    enum: ['tropical', 'temperate', 'continental', 'arctic', 'desert']
+    enum: ['tropical', 'temperate', 'continental', 'arctic', 'desert'],
+    default: 'tropical' // Thêm default
   },
   language: [String],
   currency: String,
@@ -56,6 +70,7 @@ const destinationSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Attraction'
   }],
+  // GIỮ NGUYÊN CÁC TRƯỜNG CŨ
   accommodations: [{
     name: String,
     type: {
@@ -85,7 +100,7 @@ const destinationSchema = new mongoose.Schema({
     airport: {
       name: String,
       code: String,
-      distance: Number // km from city center
+      distance: Number
     },
     publicTransport: [String],
     carRental: Boolean,
@@ -94,7 +109,8 @@ const destinationSchema = new mongoose.Schema({
   safety: {
     level: {
       type: String,
-      enum: ['very_safe', 'safe', 'moderate', 'caution', 'unsafe']
+      enum: ['very_safe', 'safe', 'moderate', 'caution', 'unsafe'],
+      default: 'safe' // Thêm default
     },
     notes: [String]
   },
@@ -124,7 +140,7 @@ const destinationSchema = new mongoose.Schema({
   timestamps: true
 });
 
-// Indexes
+// Indexes (Giữ nguyên)
 destinationSchema.index({ location: '2dsphere' });
 destinationSchema.index({ category: 1, popularity: -1 });
 destinationSchema.index({ country: 1, city: 1 });
@@ -135,8 +151,7 @@ destinationSchema.index(
 destinationSchema.index({ rating: -1 });
 destinationSchema.index({ isActive: 1 });
 
-// Update average rating when reviews change
-destinationSchema.pre('save', function(next) {
+destinationSchema.pre('save', function (next) {
   if (this.reviews && this.reviews.length > 0) {
     const totalRating = this.reviews.reduce((sum, review) => sum + review.rating, 0);
     this.rating.average = totalRating / this.reviews.length;
