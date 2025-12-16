@@ -121,24 +121,22 @@ const fetchGeoapify = async (textQuery) => {
 
 // --- MAIN SERVICE ---
 const searchAndCacheDestinations = async ({ query, category, budget }) => {
+  // 1. LOGIC LẤY ĐỊA ĐIỂM NỔI BẬT (FEATURED) - KHÔNG CÓ QUERY
   if (!query) {
     const count = await Destination.countDocuments({ isActive: true });
     const sample = await Destination.findOne({ isActive: true });
 
-    // Check xem data cũ đã có famousSpots dạng object chưa và có image chưa
-    if (count >= 20 && sample && sample.famousSpots && sample.famousSpots.length > 0 && sample.famousSpots[0].image) {
-      const featuredCache = await Destination.aggregate([{ $sample: { size: 20 } }]);
+    if (count >= 5 && sample && sample.famousSpots && sample.famousSpots.length > 0) {
+      // Lấy ngẫu nhiên 10 địa điểm từ DB
+      const featuredCache = await Destination.aggregate([{ $sample: { size: 10 } }]);
       console.log('✅ Serving featured from DB cache.');
       return featuredCache;
     }
-  }
 
-  let destinations = [];
-
-  if (!query) {
     console.log('🌟 Generating Featured List (Full Vietnam Locations)...');
     const allKeys = Object.keys(LOCATION_METADATA);
 
+    // Chạy song song để load nhanh hơn
     const promises = allKeys.map(async (key) => {
       const results = await fetchGeoapify(key);
       let dest = null;
@@ -148,53 +146,81 @@ const searchAndCacheDestinations = async ({ query, category, budget }) => {
     });
 
     const results = await Promise.all(promises);
-    destinations = results.filter(Boolean);
+    const destinations = results.filter(Boolean);
 
-  } else {
-    // Search thường
+    // Lưu vào DB
+    if (destinations.length > 0) {
+      try {
+        const bulkOps = destinations.map(dest => ({
+          updateOne: {
+            filter: { name: dest.name },
+            update: { $set: dest },
+            upsert: true
+          }
+        }));
+        await Destination.bulkWrite(bulkOps);
+        console.log(`💾 Synced ${destinations.length} featured items to DB.`);
+      } catch (e) { console.error("DB Save Error:", e.message); }
+    }
+    return destinations;
+  }
+
+  // 2. LOGIC TÌM KIẾM (SEARCH) - KHI CÓ QUERY="Đà Nẵng"
+  else {
+    console.log(`🔎 Searching for: "${query}"`);
+
+    // BƯỚC 1: TÌM TRONG DB TRƯỚC (QUAN TRỌNG)
+    // Dùng Regex để tìm gần đúng, không phân biệt hoa thường
+    let dbQuery = {
+      $or: [
+        { name: { $regex: query, $options: 'i' } },
+        { city: { $regex: query, $options: 'i' } },
+        { description: { $regex: query, $options: 'i' } }
+      ],
+      isActive: true
+    };
+
+    const dbResults = await Destination.find(dbQuery).limit(20);
+
+    if (dbResults.length > 0) {
+      console.log(`✅ Found ${dbResults.length} items in DB for "${query}"`);
+      return dbResults;
+    }
+
+    // BƯỚC 2: NẾU DB KHÔNG CÓ, GỌI API GEOAPIFY
+    console.log('🌐 Not found in DB, calling Geoapify API...');
     const apiKey = process.env.GEOAPIFY_API_KEY;
-    const url = `https://api.geoapify.com/v2/places?text=${encodeURIComponent(query)}&filter=rect:102.14,8.56,109.46,23.39&limit=20&apiKey=${apiKey}`;
+
+    // Thêm categories=administrative để ưu tiên tìm Tỉnh/Thành phố
+    const url = `https://api.geoapify.com/v2/places?categories=administrative&text=${encodeURIComponent(query)}&filter=countrycode:vn&limit=5&apiKey=${apiKey}`;
+
     try {
       const res = await axios.get(url);
-      destinations = (res.data.features || []).map(f => {
-        const props = f.properties;
-        return {
-          name: props.name || props.formatted,
-          city: props.city || props.state || 'Unknown',
-          country: 'Việt Nam',
-          location: { type: 'Point', coordinates: [props.lon, props.lat] },
-          description: props.formatted || 'Mô tả đang cập nhật',
-          specialties: 'Đang cập nhật',
-          bestTimeToVisit: ['Quanh năm'],
-          famousSpots: [],
-          recommendedDuration: 3,
-          category: 'city',
-          budgetRange: { min: 500000, max: 2000000 },
-          images: [`https://images.unsplash.com/photo-1504214208698-ea1916a2195a?w=800&auto=format&fit=crop`],
-          isActive: true,
-          safety: { level: 'safe', notes: [] }
-        };
-      });
-    } catch (e) { console.error(e); }
-  }
+      const features = res.data.features || [];
 
-  if (destinations.length > 0) {
-    try {
-      const bulkOps = destinations.map(dest => ({
-        updateOne: {
-          filter: { name: dest.name },
-          update: { $set: dest },
-          upsert: true
-        }
-      }));
-      await Destination.bulkWrite(bulkOps);
-      console.log(`💾 Synced ${destinations.length} items to DB.`);
+      // Dùng hàm transformGeoapifyFeature để lấy ảnh và metadata xịn
+      const destinations = features.map(f => transformGeoapifyFeature(f)).filter(Boolean);
+
+      // Lưu kết quả mới tìm được vào DB để lần sau tìm cho nhanh
+      if (destinations.length > 0) {
+        const bulkOps = destinations.map(dest => ({
+          updateOne: {
+            filter: { name: dest.name },
+            update: { $set: dest },
+            upsert: true
+          }
+        }));
+        await Destination.bulkWrite(bulkOps);
+        console.log(`💾 Cached ${destinations.length} new search results to DB.`);
+      }
+
+      return destinations;
+
     } catch (e) {
-      console.error("DB Save Error:", e.message);
+      console.error("Geoapify Search Error:", e.message);
+      return [];
     }
   }
-
-  return destinations;
 };
 
 module.exports = { searchAndCacheDestinations };
