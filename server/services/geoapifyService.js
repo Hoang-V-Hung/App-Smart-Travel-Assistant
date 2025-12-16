@@ -1,189 +1,200 @@
 // server/services/geoapifyService.js
-
 const axios = require('axios');
-const Destination = require('../models/Destination'); // Đảm bảo đường dẫn đúng
+const Destination = require('../models/Destination');
+const { findLocationData, LOCATION_METADATA } = require('../constants/vietnamLocations');
 
-/**
- * Chuyển đổi một feature từ Geoapify sang định dạng Destination model của chúng ta.
- * @param {object} feature - Object 'feature' từ response của Geoapify.
- * @returns {object} - Object sẵn sàng để lưu vào MongoDB.
- */
-const transformGeoapifyFeature = (feature) => {
-  const props = feature.properties;
+// --- TẠO DATA GIẢ (FALLBACK) ---
+const createFallbackDestination = (locationKey) => {
+  const meta = LOCATION_METADATA[locationKey];
+  if (!meta) return null;
 
-  // Lập bản đồ các danh mục từ Geoapify sang enum của bạn
-  // Đây là một ví dụ, bạn cần mở rộng nó cho đầy đủ
-  const getCategory = (categories) => {
-    if (!categories || categories.length === 0) return 'nature';
+  const formatName = locationKey.charAt(0).toUpperCase() + locationKey.slice(1);
 
-    // Tạo một bản đồ ưu tiên, từ cụ thể đến chung chung
-    const categoryPriorityMap = {
-      'natural.beach': 'beach',
-      'natural.mountain_range': 'mountain',
-      'tourism.sights.castle': 'historical',
-      'tourism.sights.ruins': 'historical',
-      'tourism.sights': 'historical',
-      'religion': 'cultural',
-      'entertainment.culture': 'cultural',
-      'sport': 'adventure',
-      'activity': 'adventure',
-      'administrative.city_level': 'city',
-      'building.tourism': 'city',
-      'natural': 'nature',
-      'tourism': 'adventure'
-    };
-    
-    // Duyệt qua danh sách ưu tiên
-    for (const key in categoryPriorityMap) {
-      if (categories.includes(key)) {
-        return categoryPriorityMap[key]; // Trả về danh mục đầu tiên tìm thấy
+  // Map famousPlaces từ Config sang Model
+  let mappedFamousSpots = [];
+  if (meta.famousPlaces && Array.isArray(meta.famousPlaces)) {
+    mappedFamousSpots = meta.famousPlaces.map(spot => {
+      // Nếu chỉ là string (data cũ), convert sang object và tạo ảnh giả
+      if (typeof spot === 'string') {
+        return {
+          name: spot,
+          description: `Khám phá vẻ đẹp nổi tiếng của ${spot}`,
+          image: `https://placehold.co/600x400?text=${encodeURIComponent(spot)}`
+        };
       }
-    }
+      // Nếu đã là object, kiểm tra xem có ảnh chưa, nếu chưa thì thêm ảnh giả
+      return {
+        ...spot,
+        image: spot.image || `https://placehold.co/600x400?text=${encodeURIComponent(spot.name)}`
+      };
+    });
+  }
 
-    return 'nature'; // Mặc định cuối cùng
-};
-
-  const newDestination = {
-    // ---- Dữ liệu lấy trực tiếp từ Geoapify ----
-    name: props.name || props.address_line1 || 'Không có tên',
-    country: props.country,
-    city: props.city,
+  return {
+    name: `Thành phố ${formatName}`,
+    country: 'Việt Nam',
+    city: `Thành phố ${formatName}`,
     location: {
       type: 'Point',
-      coordinates: [props.lon, props.lat], // MongoDB yêu cầu [longitude, latitude]
+      coordinates: [meta.lng || 105.8, meta.lat || 21.0]
     },
-    category: getCategory(props.categories),
-    tags: props.categories || [],
-    
-    // ---- Dữ liệu phải tạo giả (mock) vì Geoapify không cung cấp ----
-    description: props.formatted || `Một địa điểm hấp dẫn tại ${props.city}, ${props.country}.`,
-    budgetRange: (() => {
-    const budgetOptions = [
-      { min: 500000, max: 1000000 },
-      { min: 1000000, max: 5000000 },
-      { min: 5000000, max: 10000000 },
-      { min: 10000000, max: 20000000 },
-      { min: 20000000, max: 50000000 }
-    ];
-    return budgetOptions[Math.floor(Math.random() * budgetOptions.length)];
-})(),
-recommendedDuration: Math.floor(Math.random() * 5) + 3, // Random 3-7 ngày
-    images: [`https://picsum.photos/seed/${props.place_id}/1024/768`], // Ảnh placeholder
-    rating: {
-      average: (Math.random() * (4.8 - 3.5) + 3.5).toFixed(1), // Random rating 3.5 - 4.8
-      count: Math.floor(Math.random() * 300) + 50,
-    },
-    // ---- Các trường khác sẽ dùng giá trị mặc định trong schema ----
-  };
+    category: 'city',
 
-  return newDestination;
+    specialties: meta.specialties || "Đặc sản đang cập nhật",
+    bestTimeToVisit: [meta.bestTime || "Quanh năm"],
+    description: meta.description,
+
+    // 🔥 LƯU DANH SÁCH CHI TIẾT CÓ ẢNH 🔥
+    famousSpots: mappedFamousSpots,
+    // ------------------------
+
+    recommendedDuration: 3,
+    climate: 'tropical',
+    images: [`https://images.unsplash.com/photo-1504214208698-ea1916a2195a?w=800&auto=format&fit=crop`],
+    rating: { average: 4.8, count: 150 },
+    budgetRange: { min: 500000, max: 3000000 },
+    isActive: true,
+    safety: { level: 'safe', notes: ['An ninh tốt'] }
+  };
 };
 
-/**
- * Tìm kiếm điểm đến. Ưu tiên tìm trong DB, nếu không có sẽ gọi Geoapify và cache kết quả.
- * @param {object} options - Tùy chọn tìm kiếm { query, category }.
- * @returns {Promise<Array>} - Một mảng các documents của Destination.
- */
-// server/services/geoapifyService.js
+// --- TRANSFORM DATA TỪ API ---
+const transformGeoapifyFeature = (feature) => {
+  const props = feature.properties;
+  const locationName = props.city || props.state || props.name || '';
+  const metadata = findLocationData(locationName) || findLocationData(props.name);
 
-// ... (hàm transformGeoapifyFeature không đổi)
+  if (!metadata) return null;
 
-const searchAndCacheDestinations = async ({ query, category, budget }) => {
-  // ... (phần kiểm tra cache trong DB không đổi)
-  const dbQuery = { isActive: true };
-  if (query) { dbQuery.$text = { $search: query }; }
-  if (category) { dbQuery.category = category; }
- if (budget && budget.includes('-')) {
-    const [minStr, maxStr] = budget.split('-');
-    const min = parseInt(minStr, 10);
-    const max = maxStr ? parseInt(maxStr, 10) : Infinity;
-
-    // Sử dụng đúng tên biến 'min' và 'max'
-    if (!isNaN(min) && max !== Infinity) {
-      dbQuery['budgetRange.min'] = { $lt: max };
-      dbQuery['budgetRange.max'] = { $gt: min };
-    } else if (!isNaN(min) && max === Infinity) {
-      dbQuery['budgetRange.min'] = { $gte: min };
-    }
-
+  let mappedFamousSpots = [];
+  if (metadata.famousPlaces && Array.isArray(metadata.famousPlaces)) {
+    mappedFamousSpots = metadata.famousPlaces.map(spot => {
+      if (typeof spot === 'string') {
+        return {
+          name: spot,
+          description: `Địa điểm tham quan nổi tiếng.`,
+          image: `https://placehold.co/600x400?text=${encodeURIComponent(spot)}`
+        };
+      }
+      return {
+        ...spot,
+        image: spot.image || `https://placehold.co/600x400?text=${encodeURIComponent(spot.name)}`
+      };
+    });
   }
-  const existingDestinations = await Destination.find(dbQuery).limit(20);
-  if (budget) {
-    console.log('💰 Budget filter applied. Returning DB results only.');
-    return existingDestinations;
-  }
-  if (existingDestinations.length > 0) {
-    console.log('✅ Found destinations in local DB cache.');
-    return existingDestinations;
-  }
-  // ...
 
-  console.log('🔍 No cache found. Calling Geoapify API...');
+  return {
+    name: props.name || `Thành phố ${metadata.key}`,
+    country: 'Việt Nam',
+    city: props.city || props.state || `Thành phố ${metadata.key}`,
+    location: { type: 'Point', coordinates: [props.lon, props.lat] },
+    category: 'city',
+
+    specialties: metadata.specialties || "Đặc sản đang cập nhật",
+    bestTimeToVisit: [metadata.bestTime || "Quanh năm"],
+    description: metadata.description,
+    famousSpots: mappedFamousSpots,
+
+    recommendedDuration: 3,
+    climate: 'tropical',
+    images: [`https://images.unsplash.com/photo-1504214208698-ea1916a2195a?w=800&auto=format&fit=crop`],
+    rating: { average: (Math.random() * 1.0 + 4.0).toFixed(1), count: Math.floor(Math.random() * 200) + 100 },
+    budgetRange: { min: 500000, max: 3000000 },
+    isActive: true,
+    safety: { level: 'safe', notes: [] }
+  };
+};
+
+// --- GỌI API ---
+const fetchGeoapify = async (textQuery) => {
   const apiKey = process.env.GEOAPIFY_API_KEY;
-  if (!apiKey) throw new Error('GEOAPIFY_API_KEY is not defined.');
+  const encodedText = encodeURIComponent(textQuery);
+  const url = `https://api.geoapify.com/v2/places?categories=administrative&text=${encodedText}&filter=countrycode:vn&limit=1&apiKey=${apiKey}`;
 
-  // ====================== PHIÊN BẢN HOÀN CHỈNH CUỐI CÙNG ======================
-  
-  const baseUrl = 'https://api.geoapify.com/v2/places';
-  
-  const params = new URLSearchParams({
-    apiKey: apiKey,
-    limit: '20',
-    // Luôn dùng bias để ưu tiên kết quả ở Việt Nam
-    bias: 'proximity:105.854444,21.027778', // Tọa độ Hà Nội
-  });
-
-  // Xử lý tham số 'category' từ frontend
-  if (category) {
-    const categoryMap = {
-      'beach': 'natural.beach',
-      'mountain': 'natural.mountain_range',
-      'historical': 'tourism.sights.castle,tourism.sights.ruins',
-      'cultural': 'tourism.sights.place_of_worship,tourism.sights.theatre',
-      'city': 'administrative.city_level,building.tourism',
-      'nature': 'natural',
-      'adventure': 'sport'
-    };
-    if (categoryMap[category]) {
-      params.append('categories', categoryMap[category]);
-    }
-  } else {
-    // Nếu không có category, đặt một giá trị mặc định
-    params.append('categories', 'tourism.attraction');
-  }
-
-  // Xử lý tham số 'query' (tìm kiếm văn bản)
-  if (query) {
-    params.append('text', query);
-  }
-
-  const requestUrl = `${baseUrl}?${params.toString()}`;
-  
-  console.log('>>> Final Request URL:', requestUrl);
-
-  const response = await axios.get(requestUrl);
-
-  // ========================================================================
-
-  // ... (phần xử lý response và lưu vào DB không đổi)
-  if (!response.data.features || response.data.features.length === 0) {
+  try {
+    const response = await axios.get(url);
+    return response.data.features || [];
+  } catch (e) {
     return [];
   }
-  
-  const destinationsToCreate = response.data.features.map(transformGeoapifyFeature);
-  try {
-    const newDestinations = await Destination.insertMany(destinationsToCreate, { ordered: false });
-    console.log(`💾 Cached ${newDestinations.length} new destinations to DB.`);
-    return newDestinations;
-  } catch (error) {
-    if (error.code === 11000) {
-        console.warn('⚠️ Some destinations already existed in DB.');
-        return await Destination.find(dbQuery).limit(20);
-    }
-    throw error;
-  }
 };
 
-module.exports = {
-  searchAndCacheDestinations,
+// --- MAIN SERVICE ---
+const searchAndCacheDestinations = async ({ query, category, budget }) => {
+  if (!query) {
+    const count = await Destination.countDocuments({ isActive: true });
+    const sample = await Destination.findOne({ isActive: true });
+
+    // Check xem data cũ đã có famousSpots dạng object chưa và có image chưa
+    if (count >= 20 && sample && sample.famousSpots && sample.famousSpots.length > 0 && sample.famousSpots[0].image) {
+      const featuredCache = await Destination.aggregate([{ $sample: { size: 20 } }]);
+      console.log('✅ Serving featured from DB cache.');
+      return featuredCache;
+    }
+  }
+
+  let destinations = [];
+
+  if (!query) {
+    console.log('🌟 Generating Featured List (Full Vietnam Locations)...');
+    const allKeys = Object.keys(LOCATION_METADATA);
+
+    const promises = allKeys.map(async (key) => {
+      const results = await fetchGeoapify(key);
+      let dest = null;
+      if (results.length > 0) dest = transformGeoapifyFeature(results[0]);
+      if (!dest) dest = createFallbackDestination(key);
+      return dest;
+    });
+
+    const results = await Promise.all(promises);
+    destinations = results.filter(Boolean);
+
+  } else {
+    // Search thường
+    const apiKey = process.env.GEOAPIFY_API_KEY;
+    const url = `https://api.geoapify.com/v2/places?text=${encodeURIComponent(query)}&filter=rect:102.14,8.56,109.46,23.39&limit=20&apiKey=${apiKey}`;
+    try {
+      const res = await axios.get(url);
+      destinations = (res.data.features || []).map(f => {
+        const props = f.properties;
+        return {
+          name: props.name || props.formatted,
+          city: props.city || props.state || 'Unknown',
+          country: 'Việt Nam',
+          location: { type: 'Point', coordinates: [props.lon, props.lat] },
+          description: props.formatted || 'Mô tả đang cập nhật',
+          specialties: 'Đang cập nhật',
+          bestTimeToVisit: ['Quanh năm'],
+          famousSpots: [],
+          recommendedDuration: 3,
+          category: 'city',
+          budgetRange: { min: 500000, max: 2000000 },
+          images: [`https://images.unsplash.com/photo-1504214208698-ea1916a2195a?w=800&auto=format&fit=crop`],
+          isActive: true,
+          safety: { level: 'safe', notes: [] }
+        };
+      });
+    } catch (e) { console.error(e); }
+  }
+
+  if (destinations.length > 0) {
+    try {
+      const bulkOps = destinations.map(dest => ({
+        updateOne: {
+          filter: { name: dest.name },
+          update: { $set: dest },
+          upsert: true
+        }
+      }));
+      await Destination.bulkWrite(bulkOps);
+      console.log(`💾 Synced ${destinations.length} items to DB.`);
+    } catch (e) {
+      console.error("DB Save Error:", e.message);
+    }
+  }
+
+  return destinations;
 };
+
+module.exports = { searchAndCacheDestinations };
