@@ -1,3 +1,4 @@
+// models/User.js
 const mongoose = require('mongoose');
 
 const userSchema = new mongoose.Schema({
@@ -52,10 +53,13 @@ const userSchema = new mongoose.Schema({
         type: Date,
         default: Date.now
     },
-    // START: Thêm trường cho Quên Mật khẩu
+    // --- AUTH TOKENS ---
+    refreshToken: {
+        type: String
+    },
+    // --- RESET PASSWORD ---
     resetPasswordToken: String,
     resetPasswordExpires: Date
-    // END: Thêm trường cho Quên Mật khẩu
 }, {
     timestamps: true
 });
