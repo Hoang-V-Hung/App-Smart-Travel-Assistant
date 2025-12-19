@@ -79,24 +79,34 @@ router.post('/google', async (req, res) => {
             return res.status(400).json({ message: 'Thiếu Token.' });
         }
 
-        const requestClient = new OAuth2Client(); 
-        requestClient.setCredentials({ access_token: token });
-
-        const userInfoResponse = await requestClient.request({
-            url: 'https://www.googleapis.com/oauth2/v3/userinfo',
-            method: 'GET'
+        // --- PHẦN SỬA ĐỔI QUAN TRỌNG ---
+        // 1. Xác thực ID Token trực tiếp thay vì gọi API userinfo
+        // LƯU Ý: Biến môi trường này PHẢI là Web Client ID (đuôi ...s26)
+        const ticket = await globalClient.verifyIdToken({
+            idToken: token,
+            audience: process.env.GOOGLE_CLIENT_ID,  
         });
 
-        const { email, name, picture, sub } = userInfoResponse.data;
-        console.log("Google Login Success:", email);
+        // 2. Lấy thông tin user từ token đã giải mã
+        const payload = ticket.getPayload();
+        const { email, name, picture, sub } = payload;
+        
+        console.log("Google Login Verified:", email);
 
+        // 3. Xử lý logic tìm hoặc tạo User (như cũ)
         let user = await User.findOne({ email });
 
         if (user) {
+            // Cập nhật avatar nếu chưa có
             if (!user.avatar && picture) {
                 user.avatar = picture;
             }
+            // Cập nhật googleId nếu user cũ chưa có (để link tài khoản)
+            if (!user.googleId) {
+                user.googleId = sub;
+            }
         } else {
+            // Tạo user mới nếu chưa tồn tại
             const randomPassword = crypto.randomBytes(16).toString('hex');
             const hashedPassword = await bcrypt.hash(randomPassword, 12);
 
@@ -112,11 +122,14 @@ router.post('/google', async (req, res) => {
             });
         }
 
-        // --- Thay đổi logic tạo token ---
+        // 4. Tạo Access/Refresh Token cho App của bạn
         const tokens = generateTokens({ userId: user._id });
-        user.refreshToken = tokens.refreshToken; // Lưu/Cập nhật refresh token
+        
+        // Lưu refresh token vào DB
+        user.refreshToken = tokens.refreshToken; 
         await user.save();
 
+        // 5. Trả về kết quả cho Frontend
         res.json({
             message: 'Đăng nhập Google thành công',
             accessToken: tokens.accessToken,
@@ -132,7 +145,7 @@ router.post('/google', async (req, res) => {
         });
 
     } catch (error) {
-        console.error('Lỗi xác thực Google:', error.response?.data || error.message);
+        console.error('Lỗi xác thực Google:', error.message);
         res.status(401).json({ 
             message: 'Không thể xác thực với Google.', 
             detail: error.message 
