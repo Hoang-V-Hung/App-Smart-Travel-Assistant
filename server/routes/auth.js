@@ -43,32 +43,30 @@ const sendEmail = async (options) => {
 
 // Đăng ký (ĐÃ SỬA: Trả về accessToken + refreshToken)
 router.post('/register', async (req, res) => {
-  try {
-      const { email, password, name, phone } = req.body;
-      const existingUser = await User.findOne({ email });
-      if (existingUser) {
-        return res.status(400).json({ message: 'Email đã được sử dụng' });
-      }
-      const hashedPassword = await bcrypt.hash(password, 12);
-      
-      const user = new User({ email, password: hashedPassword, name, phone }); 
-      
-      // --- Thay đổi logic tạo token ---
-      const tokens = generateTokens({ userId: user._id });
-      user.refreshToken = tokens.refreshToken; // Lưu refresh token vào DB
-      
-      await user.save();
-
-      res.status(201).json({
-        message: 'Đăng ký thành công',
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-        user: { id: user._id, email: user.email, name: user.name, phone: user.phone }
-      });
-  } catch (error) {
-      res.status(500).json({ message: 'Lỗi server', error: error.message });
-  }
-});
+    try {
+        const { email, password, name, phone } = req.body;
+        const existingUser = await User.findOne({ email });
+        if (existingUser) {
+          return res.status(400).json({ message: 'Email đã được sử dụng' });
+        }
+        const hashedPassword = await bcrypt.hash(password, 12);
+        
+        const user = new User({ email, password: hashedPassword, name, phone }); 
+        
+        const tokens = generateTokens({ userId: user._id });
+        user.refreshToken = tokens.refreshToken; 
+        await user.save();
+  
+        res.status(201).json({
+          message: 'Đăng ký thành công',
+          token: tokens.accessToken,       // ✅ SỬA: Luôn trả về 'token' để khớp Frontend
+          refreshToken: tokens.refreshToken,
+          user: { id: user._id, email: user.email, name: user.name, phone: user.phone }
+        });
+    } catch (error) {
+        res.status(500).json({ message: 'Lỗi server', error: error.message });
+    }
+  });
 
 // Google Login (ĐÃ SỬA: Trả về accessToken + refreshToken)
 router.post('/google', async (req, res) => {
@@ -79,45 +77,48 @@ router.post('/google', async (req, res) => {
             return res.status(400).json({ message: 'Thiếu Token.' });
         }
 
-        // 1. Xác thực ID Token (Giữ nguyên logic chuẩn)
-        const ticket = await globalClient.verifyIdToken({
-            idToken: token,
-            audience: process.env.GOOGLE_CLIENT_ID,  
+        const requestClient = new OAuth2Client(); 
+        requestClient.setCredentials({ access_token: token });
+
+        const userInfoResponse = await requestClient.request({
+            url: 'https://www.googleapis.com/oauth2/v3/userinfo',
+            method: 'GET'
         });
 
-        const payload = ticket.getPayload();
-        const { email, name, picture, sub } = payload;
-        
-        console.log("Google Login Verified:", email);
+        const { email, name, picture, sub } = userInfoResponse.data;
+        console.log("Google Login Success:", email);
 
-        // 2. Logic tìm/tạo User (Giữ nguyên)
         let user = await User.findOne({ email });
 
         if (user) {
-            if (!user.avatar && picture) user.avatar = picture;
-            if (!user.googleId) user.googleId = sub;
+            if (!user.avatar && picture) {
+                user.avatar = picture;
+            }
         } else {
             const randomPassword = crypto.randomBytes(16).toString('hex');
             const hashedPassword = await bcrypt.hash(randomPassword, 12);
 
             user = new User({
-                email, name, password: hashedPassword, phone: '', 
-                avatar: picture, googleId: sub, authType: 'google',
+                email,
+                name,
+                password: hashedPassword,
+                phone: '', 
+                avatar: picture,
+                googleId: sub,
+                authType: 'google',
                 preferences: { interests: [], travelStyle: 'cultural', budgetRange: { min: 0, max: 10000000 } }
             });
         }
 
-        // 3. Tạo Token
+        // --- Thay đổi logic tạo token ---
         const tokens = generateTokens({ userId: user._id });
-        user.refreshToken = tokens.refreshToken; 
+        user.refreshToken = tokens.refreshToken; // Lưu/Cập nhật refresh token
         await user.save();
 
-        // --- SỬA Ở ĐÂY ---
-        // Frontend đang đợi field tên là "token", nên ta trả về đúng tên đó.
         res.json({
             message: 'Đăng nhập Google thành công',
-            token: tokens.accessToken,       // ✅ Đổi 'accessToken' thành 'token' cho khớp Frontend
-            refreshToken: tokens.refreshToken, // (Frontend chưa dùng cái này nhưng cứ gửi để đó)
+            accessToken: tokens.accessToken,
+            refreshToken: tokens.refreshToken,
             user: {
                 id: user._id,
                 email: user.email,
@@ -129,7 +130,7 @@ router.post('/google', async (req, res) => {
         });
 
     } catch (error) {
-        console.error('Lỗi xác thực Google:', error.message);
+        console.error('Lỗi xác thực Google:', error.response?.data || error.message);
         res.status(401).json({ 
             message: 'Không thể xác thực với Google.', 
             detail: error.message 
@@ -139,32 +140,31 @@ router.post('/google', async (req, res) => {
 
 // Đăng nhập (ĐÃ SỬA: Trả về accessToken + refreshToken)
 router.post('/login', async (req, res) => {
-  try {
-      const { email, password } = req.body;
-      const user = await User.findOne({ email });
-      if (!user) {
-        return res.status(401).json({ message: 'Email hoặc mật khẩu không đúng' });
-      }
-      const isPasswordValid = await bcrypt.compare(password, user.password);
-      if (!isPasswordValid) {
-        return res.status(401).json({ message: 'Email hoặc mật khẩu không đúng' });
-      }
-
-      // --- Thay đổi logic tạo token ---
-      const tokens = generateTokens({ userId: user._id });
-      user.refreshToken = tokens.refreshToken; // Lưu refresh token mới nhất
-      await user.save();
-      
-      res.json({
-        message: 'Đăng nhập thành công',
-        accessToken: tokens.accessToken,
-        refreshToken: tokens.refreshToken,
-        user: { id: user._id, email: user.email, name: user.name, phone: user.phone }
-      });
-  } catch (error) {
-      res.status(500).json({ message: 'Lỗi server', error: error.message });
-  }
-});
+    try {
+        const { email, password } = req.body;
+        const user = await User.findOne({ email });
+        if (!user) {
+          return res.status(401).json({ message: 'Email hoặc mật khẩu không đúng' });
+        }
+        const isPasswordValid = await bcrypt.compare(password, user.password);
+        if (!isPasswordValid) {
+          return res.status(401).json({ message: 'Email hoặc mật khẩu không đúng' });
+        }
+  
+        const tokens = generateTokens({ userId: user._id });
+        user.refreshToken = tokens.refreshToken; 
+        await user.save();
+        
+        res.json({
+          message: 'Đăng nhập thành công',
+          token: tokens.accessToken,        // ✅ SỬA: Trả về 'token'
+          refreshToken: tokens.refreshToken,
+          user: { id: user._id, email: user.email, name: user.name, phone: user.phone }
+        });
+    } catch (error) {
+        res.status(500).json({ message: 'Lỗi server', error: error.message });
+    }
+  });
 
 
 router.post('/forgot-password', async (req, res) => {
