@@ -1,7 +1,7 @@
 // fileName: routes/ai.js
 const express = require('express');
 const auth = require('../middleware/authMiddleware');
-const openaiService = require('../services/openai');
+const geminiService = require('../services/gemini');
 const flightService = require('../services/flightapi');
 const responseFormatter = require('../services/responseFormatter');
 const conversationManager = require('../services/conversationManager');
@@ -234,7 +234,7 @@ function calculateCostFromTags(tags, type = 'attraction') {
 router.post('/plan-trip', auth, async (req, res) => {
   try {
     const { destination, duration, budget, interests, travelStyle, groupSize, startDate, specialRequirements } = req.body;
-    const plan = await openaiService.generateTripPlan({ destination, duration, budget, interests, travelStyle, groupSize, startDate, specialRequirements });
+    const plan = await geminiService.generateTripPlan({ destination, duration, budget, interests, travelStyle, groupSize, startDate, specialRequirements });
     res.json({ success: true, message: 'Tạo lịch trình thành công', plan: plan.plan, usage: plan.usage, metadata: { destination, duration, budget, generatedAt: new Date().toISOString() } });
   } catch (error) {
     console.error('Error generating trip plan:', error);
@@ -246,7 +246,7 @@ router.post('/plan-trip', auth, async (req, res) => {
 router.post('/recommendations', auth, async (req, res) => {
   try {
     const { preferences, budget, duration, season, previousDestinations, travelStyle } = req.body;
-    const recommendations = await openaiService.recommendDestinations({ preferences, budget, duration, season, previousDestinations, travelStyle });
+    const recommendations = await geminiService.recommendDestinations({ preferences, budget, duration, season, previousDestinations, travelStyle });
     res.json({ success: true, message: 'Gợi ý điểm đến thành công', recommendations: recommendations.recommendations, usage: recommendations.usage, metadata: { preferences, budget, duration, season, generatedAt: new Date().toISOString() } });
   } catch (error) {
     console.error('Error generating recommendations:', error);
@@ -258,7 +258,7 @@ router.post('/recommendations', auth, async (req, res) => {
 router.post('/generate-content', auth, async (req, res) => {
     try {
         const { type, topic, destination, length, style, language } = req.body;
-        const content = await openaiService.generateContent({ type, topic, destination, length, style, language });
+        const content = await geminiService.generateContent({ type, topic, destination, length, style, language });
         res.json({ success: true, message: 'Sinh nội dung thành công', content: content.content, usage: content.usage, timestamp: new Date().toISOString() });
       } catch (error) {
         console.error('Error generating content:', error);
@@ -270,19 +270,19 @@ router.post('/generate-content', auth, async (req, res) => {
 router.post('/chat', auth, async (req, res) => {
   try {
     const { message, conversationHistory = [] } = req.body;
-    const intent = await openaiService.extractFlightInfo(message);
+    const intent = await geminiService.extractFlightInfo(message);
     let response;
     
     if (intent.isFlightQuery && intent.origin && intent.destination && intent.date) {
       if (intent.returnDate) {
         const roundTripData = await flightService.searchRoundTripFlights(intent.origin, intent.destination, intent.date, intent.returnDate);
-        response = await openaiService.chatWithRoundTripContext(message, conversationHistory, roundTripData);
+        response = await geminiService.chatWithRoundTripContext(message, conversationHistory, roundTripData);
       } else {
         const flightData = await flightService.searchFlights(intent.origin, intent.destination, intent.date);
-        response = await openaiService.chatWithFlightContext(message, conversationHistory, flightData);
+        response = await geminiService.chatWithFlightContext(message, conversationHistory, flightData);
       }
     } else {
-      response = await openaiService.chat(message, conversationHistory);
+      response = await geminiService.chat(message, conversationHistory);
     }
     
     res.json({ success: true, message: 'Phản hồi AI thành công', response: response.response, usage: response.usage, timestamp: new Date().toISOString() });
@@ -298,11 +298,11 @@ router.post('/smart-plan', auth, async (req, res) => {
     const { message, destination, startDate, duration, budget, interests, travelStyle, userPreferences } = req.body;
 
     if (message && !destination) {
-      const intent = await openaiService.analyzeSmartIntent(message);
+      const intent = await geminiService.analyzeSmartIntent(message);
       if (intent.needsMoreInfo) {
         return res.json({ success: true, needsMoreInfo: true, followUpQuestion: intent.followUpQuestion, currentIntent: intent });
       }
-      const itineraryData = await openaiService.createSmartItinerary({
+      const itineraryData = await geminiService.createSmartItinerary({
         destination: intent.destination, startDate: intent.startDate, duration: intent.duration || 3, budget: intent.budget || 5000000, interests: intent.interests || [], travelStyle
       });
       const structuredResponse = responseFormatter.formatItinerary(itineraryData);
