@@ -11,7 +11,7 @@ const { GoogleGenAI, Type } = require('@google/genai');
 class GeminiService {
   constructor() {
     // Model mặc định khuyên dùng cho các tác vụ chung và JSON parsing
-    this.modelName = process.env.GEMINI_MODEL || 'gemini-1.5-pro';
+    this.modelName = process.env.GEMINI_MODEL || 'gemini-flash-latest';
   }
 
   get client() {
@@ -286,6 +286,75 @@ Trả về dưới dạng markdown có cấu trúc rõ ràng.
   // =========================================================================
 
   /**
+   * Tạo metadata động cho một địa điểm (thay thế cho constants)
+   */
+  async generateDestinationMetadata(locationName, country = 'Việt Nam') {
+    const prompt = `
+      Hãy cung cấp thông tin du lịch chi tiết và hấp dẫn cho địa điểm: ${locationName}, ${country}.
+      Thông tin cần chính xác, sinh động, chuẩn form du lịch.
+    `;
+
+    try {
+      const response = await this.client.models.generateContent({
+        model: this.modelName,
+        contents: prompt,
+        config: {
+          temperature: 0.7,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              description: { type: Type.STRING },
+              specialties: { type: Type.STRING },
+              bestTimeToVisit: { type: Type.ARRAY, items: { type: Type.STRING } },
+              budgetRange: {
+                type: Type.OBJECT,
+                properties: {
+                  min: { type: Type.INTEGER },
+                  max: { type: Type.INTEGER }
+                }
+              },
+              famousSpots: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    name: { type: Type.STRING },
+                    description: { type: Type.STRING }
+                  }
+                },
+                minItems: 5,
+                maxItems: 5
+              }
+            },
+            required: ["description", "specialties", "bestTimeToVisit", "budgetRange", "famousSpots"]
+          }
+        }
+      });
+
+      const parsed = JSON.parse(response.text);
+      // Đảm bảo luôn có 5 spots
+      if (!parsed.famousSpots || parsed.famousSpots.length < 5) {
+        for (let i = (parsed.famousSpots?.length || 0); i < 5; i++) {
+          parsed.famousSpots.push({ name: `Địa điểm ${i + 1}`, description: 'Đang cập nhật' });
+        }
+      }
+
+      return parsed;
+    } catch (error) {
+      console.error('Lỗi khi sinh metadata địa điểm bằng Gemini:', error.message);
+      // Trả về fallback an toàn
+      return {
+        description: `Khám phá vẻ đẹp tuyệt vời của ${locationName}.`,
+        specialties: "Các món ăn đặc sản địa phương",
+        bestTimeToVisit: ["Quanh năm"],
+        budgetRange: { min: 1000000, max: 5000000 },
+        famousSpots: []
+      };
+    }
+  }
+
+  /**
    * Trích xuất thông tin chuyến bay từ tin nhắn (JSON)
    */
   async extractFlightInfo(message) {
@@ -380,8 +449,8 @@ Trả về dưới dạng markdown có cấu trúc rõ ràng.
         model: this.modelName
       };
     } catch (error) {
-       console.error('Lỗi khi format flight context:', error.message);
-       throw error;
+      console.error('Lỗi khi format flight context:', error.message);
+      throw error;
     }
   }
 
@@ -404,7 +473,7 @@ Trả về dưới dạng markdown có cấu trúc rõ ràng.
         Dưới đây là dữ liệu chuyến bay KHỨ HỒI tôi đã tìm được:
         ${context}
     `;
-      
+
     try {
       const rawHistory = [...conversationHistory, { role: 'user', content: prompt }];
       const contents = this.formatHistory(rawHistory);
@@ -426,8 +495,8 @@ Trả về dưới dạng markdown có cấu trúc rõ ràng.
         model: this.modelName
       };
     } catch (error) {
-       console.error('Lỗi khi format round trip context:', error.message);
-       throw error;
+      console.error('Lỗi khi format round trip context:', error.message);
+      throw error;
     }
   }
 
@@ -450,7 +519,7 @@ Trả về dưới dạng markdown có cấu trúc rõ ràng.
 
     const dates = this.calculateDateRange(finalStartDate, duration);
     const endDate = dates[dates.length - 1];
-    
+
     const openstreetmapService = require('./openstreetmapService');
 
     const prompt = `
@@ -511,10 +580,10 @@ Cost phải realistic (trong budget).
       const aiData = JSON.parse(response.text);
 
       console.log(`🔍 Fetching hotels & restaurants for ${destination}...`);
-      
+
       let hotels = [];
       let restaurants = [];
-      
+
       try {
         const hotelResults = await openstreetmapService.searchNearbyPlaces(destination, 'hotel', 5);
         hotels = hotelResults.slice(0, 5).map(h => ({
@@ -527,7 +596,7 @@ Cost phải realistic (trong budget).
           lng: h.lng,
           priceLevel: Math.floor(Math.random() * 3) + 1
         }));
-        
+
         const restaurantResults = await openstreetmapService.searchNearbyPlaces(destination, 'restaurant', 8);
         restaurants = restaurantResults.slice(0, 8).map(r => ({
           id: r.place_id,
@@ -577,7 +646,7 @@ Cost phải realistic (trong budget).
    */
   async analyzeSmartIntent(message) {
     const today = new Date().toISOString().split('T')[0];
-    
+
     const prompt = `Phân tích câu hỏi: "${message}". Hôm nay là: ${today}`;
 
     try {

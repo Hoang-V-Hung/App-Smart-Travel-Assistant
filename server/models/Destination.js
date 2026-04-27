@@ -1,5 +1,17 @@
-// server/models/Destination.js
 const mongoose = require('mongoose');
+
+const normalizeDestinationName = (value) => {
+  if (!value) return '';
+
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\b(thanh pho|tp|city)\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ');
+};
 
 const destinationSchema = new mongoose.Schema({
   name: {
@@ -7,17 +19,20 @@ const destinationSchema = new mongoose.Schema({
     required: true,
     trim: true
   },
-  // --- THÊM TRƯỜNG MỚI VÀO ĐÂY ---
+  normalizedName: {
+    type: String,
+    trim: true,
+    index: true
+  },
   specialties: {
     type: String,
-    default: "Đang cập nhật"
+    default: 'Dang cap nhat'
   },
   famousSpots: [{
     name: { type: String },
-    description: { type: String }, // Mô tả chi tiết cho từng điểm con
-    image: { type: String }        // Ảnh (nếu cần mở rộng sau này)
+    description: { type: String },
+    image: { type: String }
   }],
-  // ------------------------------
   description: {
     type: String,
     required: true
@@ -37,7 +52,7 @@ const destinationSchema = new mongoose.Schema({
       default: 'Point'
     },
     coordinates: {
-      type: [Number], // [longitude, latitude]
+      type: [Number],
       required: true
     }
   },
@@ -50,16 +65,15 @@ const destinationSchema = new mongoose.Schema({
     min: { type: Number, required: true },
     max: { type: Number, required: true }
   },
-  // SỬA: Thêm default để không bị lỗi nếu thiếu
   recommendedDuration: {
-    type: Number, // in days
+    type: Number,
     default: 3
   },
-  bestTimeToVisit: [String], // months
+  bestTimeToVisit: [String],
   climate: {
     type: String,
     enum: ['tropical', 'temperate', 'continental', 'arctic', 'desert'],
-    default: 'tropical' // Thêm default
+    default: 'tropical'
   },
   language: [String],
   currency: String,
@@ -70,7 +84,6 @@ const destinationSchema = new mongoose.Schema({
     type: mongoose.Schema.Types.ObjectId,
     ref: 'Attraction'
   }],
-  // GIỮ NGUYÊN CÁC TRƯỜNG CŨ
   accommodations: [{
     name: String,
     type: {
@@ -110,7 +123,7 @@ const destinationSchema = new mongoose.Schema({
     level: {
       type: String,
       enum: ['very_safe', 'safe', 'moderate', 'caution', 'unsafe'],
-      default: 'safe' // Thêm default
+      default: 'safe'
     },
     notes: [String]
   },
@@ -140,7 +153,6 @@ const destinationSchema = new mongoose.Schema({
   timestamps: true
 });
 
-// Indexes (Giữ nguyên)
 destinationSchema.index({ location: '2dsphere' });
 destinationSchema.index({ category: 1, popularity: -1 });
 destinationSchema.index({ country: 1, city: 1 });
@@ -152,12 +164,17 @@ destinationSchema.index({ rating: -1 });
 destinationSchema.index({ isActive: 1 });
 
 destinationSchema.pre('save', function (next) {
+  this.normalizedName = normalizeDestinationName(this.name);
+
   if (this.reviews && this.reviews.length > 0) {
     const totalRating = this.reviews.reduce((sum, review) => sum + review.rating, 0);
     this.rating.average = totalRating / this.reviews.length;
     this.rating.count = this.reviews.length;
   }
+
   next();
 });
+
+destinationSchema.statics.normalizeName = normalizeDestinationName;
 
 module.exports = mongoose.model('Destination', destinationSchema);
