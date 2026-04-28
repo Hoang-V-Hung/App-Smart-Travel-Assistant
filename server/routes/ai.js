@@ -274,7 +274,12 @@ router.post('/chat', auth, async (req, res) => {
     let response;
     
     if (intent.isFlightQuery && intent.origin && intent.destination && intent.date) {
-      if (intent.returnDate) {
+      // Validate returnDate: must be a valid date string, not "null" or empty
+      const hasValidReturnDate = intent.returnDate &&
+                                 intent.returnDate !== 'null' &&
+                                 intent.returnDate !== 'undefined' &&
+                                 /^\d{4}-\d{2}-\d{2}$/.test(intent.returnDate);
+      if (hasValidReturnDate) {
         const roundTripData = await flightService.searchRoundTripFlights(intent.origin, intent.destination, intent.date, intent.returnDate);
         response = await geminiService.chatWithRoundTripContext(message, conversationHistory, roundTripData);
       } else {

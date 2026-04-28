@@ -84,13 +84,20 @@ const searchFlights = async (origin, destination, date) => {
 
 const searchRoundTripFlights = async (origin, destination, departureDate, returnDate) => {
   const API_KEY = process.env.FLIGHT_API_IO_KEY;
-  
-  // URL cho tìm kiếm khứ hồi
-  const URL = `https://api.flightapi.io/roundtrip`;
 
   if (!API_KEY) {
     throw new Error('Flight API key is not configured in .env file.');
   }
+
+  // Validate inputs
+  if (!origin || !destination || !departureDate || !returnDate ||
+      returnDate === 'null' || returnDate === 'undefined' || returnDate === 'NaN') {
+    console.error('Invalid round trip parameters:', { origin, destination, departureDate, returnDate });
+    return [];
+  }
+
+  // URL cho tìm kiếm khứ hồi
+  const URL = `https://api.flightapi.io/roundtrip`;
 
   // Cấu trúc URL sẽ khác một chút, cần các tham số theo đúng thứ tự
   const fullURL = `${URL}/${API_KEY}/${origin}/${destination}/${departureDate}/${returnDate}/1/0/0/Economy/VND`;

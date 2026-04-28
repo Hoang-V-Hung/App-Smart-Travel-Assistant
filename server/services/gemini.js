@@ -376,7 +376,8 @@ Trả về dưới dạng markdown có cấu trúc rõ ràng.
       1. origin: Mã sân bay đi (ví dụ Sài Gòn/TPHCM -> SGN, Hà Nội -> HAN).
       2. destination: Mã sân bay đến.
       3. date: Ngày đi (YYYY-MM-DD).
-      4. returnDate: Ngày VỀ (YYYY-MM-DD). Chỉ trích xuất nếu người dùng đề cập đến "khứ hồi", "hai chiều", hoặc có ngày về cụ thể.
+      4. returnDate: Ngày VỀ (YYYY-MM-DD). Chỉ trích xuất nếu người dùng đề cập đến "khứ hồi", "hai chiều", "về", "quay về", hoặc có ngày về cụ thể. Nếu không có ngày về, KHÔNG BAO GIỜ trả về giá trị - chỉ bỏ qua field này.
+      QUAN TRỌNG: returnDate phải là null hoặc không có trong response nếu người dùng chỉ hỏi vé một chiều. TUYỆT ĐỐI KHÔNG trả về chuỗi "null" hay "undefined".
     `;
 
     try {
