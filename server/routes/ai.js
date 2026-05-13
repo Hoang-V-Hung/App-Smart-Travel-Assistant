@@ -11,11 +11,11 @@ const openstreetmapService = require('../services/openstreetmapService');
 const router = express.Router();
 
 // =========================================================================
-// HELPER FUNCTIONS
+// HELPER
 // =========================================================================
 
 /**
- * Create smart itinerary based on selected attractions and user preferences
+ * Tạo lịch trình thông minh dựa trên dữ liệu tổng hợp từ nhiều nguồn và sở thích người dùng
  */
 function createSmartItinerary({ 
   destination, 

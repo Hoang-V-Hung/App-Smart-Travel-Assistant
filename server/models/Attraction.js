@@ -1,5 +1,5 @@
 const mongoose = require('mongoose');
-
+// Attraction Schema
 const attractionSchema = new mongoose.Schema({
   name: {
     type: String,
