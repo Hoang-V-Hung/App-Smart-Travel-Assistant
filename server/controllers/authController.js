@@ -1,0 +1,319 @@
+// fileName: controllers/authController.js
+// Xử lý request/response cho tất cả authentication endpoints
+
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
+const { OAuth2Client } = require('google-auth-library');
+const User = require('../models/User');
+const { generateTokens, sendEmail } = require('../services/authService');
+
+const googleClient = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+
+// =========================================================================
+// POST /api/auth/register
+// =========================================================================
+const register = async (req, res) => {
+  try {
+    const { email, password, name, phone } = req.body;
+    const existingUser = await User.findOne({ email });
+    if (existingUser) {
+      return res.status(400).json({ message: 'Email đã được sử dụng' });
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+    const user = new User({ email, password: hashedPassword, name, phone });
+
+    const tokens = generateTokens({ userId: user._id });
+    user.refreshToken = tokens.refreshToken;
+    await user.save();
+
+    res.status(201).json({
+      message: 'Đăng ký thành công',
+      token: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      user: { id: user._id, email: user.email, name: user.name, phone: user.phone }
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Lỗi server', error: error.message });
+  }
+};
+
+// =========================================================================
+// POST /api/auth/google
+// =========================================================================
+const googleLogin = async (req, res) => {
+  try {
+    const { token } = req.body;
+    if (!token) {
+      return res.status(400).json({ message: 'Thiếu Token.' });
+    }
+
+    const ticket = await googleClient.verifyIdToken({
+      idToken: token,
+      audience: process.env.GOOGLE_CLIENT_ID
+    });
+
+    const payload = ticket.getPayload();
+    const { email, name, picture, sub } = payload;
+    console.log('Google Login Verified:', email);
+
+    let user = await User.findOne({ email });
+    if (user) {
+      if (!user.avatar && picture) user.avatar = picture;
+      if (!user.googleId) user.googleId = sub;
+    } else {
+      const randomPassword = crypto.randomBytes(16).toString('hex');
+      const hashedPassword = await bcrypt.hash(randomPassword, 12);
+      user = new User({
+        email, name, password: hashedPassword, phone: '',
+        avatar: picture, googleId: sub, authType: 'google',
+        preferences: { interests: [], travelStyle: 'cultural', budgetRange: { min: 0, max: 10000000 } }
+      });
+    }
+
+    const tokens = generateTokens({ userId: user._id });
+    user.refreshToken = tokens.refreshToken;
+    await user.save();
+
+    res.json({
+      message: 'Đăng nhập Google thành công',
+      token: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      user: {
+        id: user._id,
+        email: user.email,
+        name: user.name,
+        phone: user.phone,
+        avatar: user.avatar,
+        preferences: user.preferences
+      }
+    });
+  } catch (error) {
+    console.error('Lỗi xác thực Google:', error.message);
+    res.status(401).json({ message: 'Không thể xác thực với Google.', detail: error.message });
+  }
+};
+
+// =========================================================================
+// POST /api/auth/login
+// =========================================================================
+const login = async (req, res) => {
+  try {
+    const { email, password } = req.body;
+    const user = await User.findOne({ email });
+    if (!user) {
+      return res.status(401).json({ message: 'Email hoặc mật khẩu không đúng' });
+    }
+
+    const isPasswordValid = await bcrypt.compare(password, user.password);
+    if (!isPasswordValid) {
+      return res.status(401).json({ message: 'Email hoặc mật khẩu không đúng' });
+    }
+
+    const tokens = generateTokens({ userId: user._id });
+    user.refreshToken = tokens.refreshToken;
+    await user.save();
+
+    res.json({
+      message: 'Đăng nhập thành công',
+      token: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      user: { id: user._id, email: user.email, name: user.name, phone: user.phone }
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Lỗi server', error: error.message });
+  }
+};
+
+// =========================================================================
+// POST /api/auth/forgot-password
+// =========================================================================
+const forgotPassword = async (req, res) => {
+  let user;
+  try {
+    const { email } = req.body;
+    user = await User.findOne({ email });
+    if (!user) {
+      return res.json({ message: 'Nếu email tồn tại, một mã đặt lại mật khẩu sẽ được gửi đi.' });
+    }
+
+    // Tạo mã 6 chữ số
+    const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
+
+    // Mã hóa và lưu vào DB
+    const hashedCode = crypto.createHash('sha256').update(resetCode).digest('hex');
+    user.resetPasswordToken = hashedCode;
+    user.resetPasswordExpires = Date.now() + 600000; // Hết hạn trong 10 phút
+    await user.save();
+
+    const resetUrl = `${process.env.CLIENT_URL}/reset-password`;
+    const message = `
+      <p>Chào ${user.name || 'bạn'},</p>
+      <p>Bạn đã yêu cầu đặt lại mật khẩu. Vui lòng sử dụng <strong>MÃ XÁC NHẬN</strong> dưới đây:</p>
+      <h1 style="color: #667eea; background: #f0f4ff; padding: 15px; text-align: center; border-radius: 8px;">${resetCode}</h1>
+      <p>Mã này sẽ hết hạn sau 10 phút. Nếu bạn không yêu cầu điều này, hãy bỏ qua email này.</p>
+      <p>Sau khi có mã, bạn truy cập <a href="${resetUrl}" style="color: #667eea;">trang đặt lại mật khẩu</a> để nhập mã và mật khẩu mới.</p>
+    `;
+
+    await sendEmail({
+      email: user.email,
+      subject: 'Mã đặt lại mật khẩu của bạn (Hết hạn trong 10 phút)',
+      html: message
+    });
+
+    console.log(`Reset Code for ${user.email}: ${resetCode}`);
+    res.json({ message: 'Nếu email tồn tại, một mã đặt lại mật khẩu đã được gửi đi.' });
+  } catch (error) {
+    if (user) {
+      user.resetPasswordToken = undefined;
+      user.resetPasswordExpires = undefined;
+      await user.save();
+    }
+    console.error('Lỗi khi xử lý quên mật khẩu:', error);
+    res.status(500).json({ message: 'Lỗi server khi xử lý quên mật khẩu.', error: error.message });
+  }
+};
+
+// =========================================================================
+// PATCH /api/auth/reset-password/:token
+// =========================================================================
+const resetPassword = async (req, res) => {
+  try {
+    const { token } = req.params;
+    const { newPassword } = req.body;
+
+    const hashedCode = crypto.createHash('sha256').update(token).digest('hex');
+    const user = await User.findOne({
+      resetPasswordToken: hashedCode,
+      resetPasswordExpires: { $gt: Date.now() }
+    });
+
+    if (!user) {
+      return res.status(400).json({ message: 'Mã xác nhận không hợp lệ hoặc đã hết hạn.' });
+    }
+    if (!newPassword || newPassword.length < 6) {
+      return res.status(400).json({ message: 'Mật khẩu phải có ít nhất 6 ký tự.' });
+    }
+
+    user.password = await bcrypt.hash(newPassword, 12);
+    user.resetPasswordToken = undefined;
+    user.resetPasswordExpires = undefined;
+    user.refreshToken = undefined;
+    await user.save();
+
+    res.json({ message: 'Đặt lại mật khẩu thành công. Vui lòng đăng nhập lại.' });
+  } catch (error) {
+    res.status(500).json({ message: 'Lỗi server khi đặt lại mật khẩu', error: error.message });
+  }
+};
+
+// =========================================================================
+// PUT /api/auth/profile
+// =========================================================================
+const updateProfile = async (req, res) => {
+  try {
+    const userId = req.userId;
+    const { name, phone, email, password } = req.body;
+
+    const user = await User.findById(userId);
+    if (!user) {
+      return res.status(404).json({ message: 'Người dùng không tồn tại.' });
+    }
+
+    if (name) user.name = name;
+    if (phone) user.phone = phone;
+
+    if (email && email !== user.email) {
+      const existingUser = await User.findOne({ email });
+      if (existingUser) {
+        return res.status(400).json({ message: 'Email này đã được sử dụng bởi tài khoản khác.' });
+      }
+      user.email = email;
+    }
+
+    if (password && password.trim().length > 0) {
+      if (password.length < 6) {
+        return res.status(400).json({ message: 'Mật khẩu phải có ít nhất 6 ký tự.' });
+      }
+      user.password = await bcrypt.hash(password, 12);
+    }
+
+    await user.save();
+    res.json({
+      message: 'Cập nhật thông tin thành công',
+      user: { id: user._id, email: user.email, name: user.name, phone: user.phone }
+    });
+  } catch (error) {
+    console.error('Lỗi cập nhật profile:', error);
+    res.status(500).json({ message: 'Lỗi server', error: error.message });
+  }
+};
+
+// =========================================================================
+// GET /api/auth/profile
+// =========================================================================
+const getProfile = async (req, res) => {
+  try {
+    const user = await User.findById(req.userId)
+      .select('-password -resetPasswordToken -resetPasswordExpires -refreshToken');
+    if (!user) return res.status(404).json({ message: 'User not found' });
+    res.json(user);
+  } catch (error) {
+    res.status(500).json({ message: 'Lỗi server' });
+  }
+};
+
+// =========================================================================
+// POST /api/auth/refresh
+// =========================================================================
+const refreshToken = async (req, res) => {
+  const { refreshToken: token } = req.body;
+  if (!token) {
+    return res.status(401).json({ message: 'Chưa cung cấp Refresh Token' });
+  }
+
+  try {
+    const decoded = jwt.verify(token, process.env.REFRESH_TOKEN_SECRET || process.env.JWT_SECRET);
+    const user = await User.findOne({ _id: decoded.userId, refreshToken: token });
+    if (!user) {
+      return res.status(403).json({ message: 'Refresh Token không hợp lệ' });
+    }
+
+    const accessToken = jwt.sign(
+      { userId: user._id },
+      process.env.ACCESS_TOKEN_SECRET || process.env.JWT_SECRET,
+      { expiresIn: '15m' }
+    );
+
+    res.json({ accessToken });
+  } catch (error) {
+    return res.status(403).json({ message: 'Refresh Token không hợp lệ hoặc đã hết hạn' });
+  }
+};
+
+// =========================================================================
+// GET /api/auth/me
+// =========================================================================
+const getMe = async (req, res) => {
+  try {
+    const user = await User.findById(req.userId)
+      .select('-password -refreshToken -resetPasswordToken -resetPasswordExpires');
+    if (!user) return res.status(404).json({ message: 'User not found' });
+
+    res.json({
+      user: {
+        id: user._id,
+        email: user.email,
+        name: user.name,
+        phone: user.phone,
+        avatar: user.avatar,
+        preferences: user.preferences
+      }
+    });
+  } catch (error) {
+    res.status(500).json({ message: 'Lỗi server' });
+  }
+};
+
+module.exports = { register, googleLogin, login, forgotPassword, resetPassword, updateProfile, getProfile, refreshToken, getMe };
